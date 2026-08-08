@@ -50,6 +50,18 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag --generate-notes
+      - name: Check whether the release already exists
+        id: release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Publish release
+        if: steps.release.outputs.exists != 'true'
+        run: gh release create "$GITHUB_REF_NAME" artifacts/* --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

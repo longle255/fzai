@@ -1,0 +1,41 @@
+#!/usr/bin/expect -f
+set timeout 15
+set binary [lindex $argv 0]
+set repository [lindex $argv 1]
+
+spawn -noecho zsh -f
+send "export FZAI_BIN='$binary' FZAI_PROVIDER=fixture FZAI_TEST_NO_CURSOR_QUERY=1; source '$repository/shell/fzai.zsh'; PS1='FZTEST> '\r"
+expect "FZTEST> "
+expect "FZTEST> "
+
+# Cancel restores both the existing line and cursor-owned buffer.
+send "printf 'preserved-zsh\\n'"
+send "\030\007"
+after 200
+send "\033"
+after 1000
+send "\r"
+expect -exact "\r\npreserved-zsh\r\n"
+expect "FZTEST> "
+
+# Tab inserts, then the shell's normal Enter executes.
+send "\030\007"
+after 200
+send "hello-zsh\r"
+after 300
+send "\t"
+after 1000
+send "\r"
+expect -exact "\r\nhello-zsh\r\n"
+expect "FZTEST> "
+
+# Enter delegates execution to ZLE accept-line.
+send "\030\007"
+after 200
+send "execute-zsh\r"
+after 300
+send "\r"
+expect -exact "\r\nexecute-zsh\r\n"
+expect "FZTEST> "
+send "exit\r"
+expect eof

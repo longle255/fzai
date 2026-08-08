@@ -1,0 +1,343 @@
+use std::fs::OpenOptions;
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use fzai::config::{Config, ConfigOverrides};
+use fzai::context::{CollectedContext, ContextOptions, current_path};
+use fzai::contract::{PROTOCOL_VERSION, ShellAction};
+use fzai::diagnostics;
+use fzai::generation::{GenerationRequest, GenerationResult, TargetShell};
+use fzai::input::KeyBindings;
+use fzai::pipeline::prepare_candidates;
+use fzai::provider::{CancellationToken, FixtureProvider, OpenAiProvider, Provider, ProviderError};
+use fzai::{app, terminal};
+
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[arg(long, global = true)]
+    debug: bool,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "FZAI_PROVIDER",
+        default_value = "openai"
+    )]
+    provider: ProviderKind,
+    #[arg(long, global = true)]
+    shell: Option<TargetShellArg>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ProviderKind {
+    Openai,
+    Fixture,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TargetShellArg {
+    Bash,
+    Zsh,
+}
+
+impl From<TargetShellArg> for TargetShell {
+    fn from(value: TargetShellArg) -> Self {
+        match value {
+            TargetShellArg::Bash => Self::Bash,
+            TargetShellArg::Zsh => Self::Zsh,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run a deterministic shell-contract fixture without network access.
+    Fixture(FixtureArgs),
+    /// Print environment and configuration diagnostics with secrets omitted.
+    Doctor,
+    /// Print the process contract version and action exit codes.
+    Protocol,
+    /// Show exactly which local context would be sent to the provider.
+    Context,
+}
+
+#[derive(Debug, Args)]
+struct FixtureArgs {
+    #[arg(long, value_enum, default_value = "insert")]
+    action: FixtureAction,
+    #[arg(long, default_value = "printf 'fzai fixture\\n'")]
+    command: String,
+    #[arg(long, default_value = "fzai fixture: rendering through /dev/tty")]
+    message: String,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FixtureAction {
+    Insert,
+    Execute,
+    Cancel,
+    Error,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("fzai: {}", diagnostics::redact(&format!("{error:#}")));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    let config = Config::load(ConfigOverrides {
+        debug: cli.debug.then_some(true),
+        config_path: cli.config,
+        ..ConfigOverrides::default()
+    })?;
+    diagnostics::init(config.debug);
+    for warning in &config.warnings {
+        eprintln!("fzai: warning: {warning}");
+    }
+
+    match cli.command {
+        Some(Command::Fixture(args)) => run_fixture(args),
+        Some(Command::Doctor) => Ok(run_doctor(&config)),
+        Some(Command::Protocol) => {
+            println!("fzai-shell-protocol={PROTOCOL_VERSION}");
+            println!("insert=0 execute=10 cancel=130");
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Context) => run_context_preview(&config),
+        None => {
+            let shell = cli.shell.map(Into::into).map_or_else(detect_shell, Ok)?;
+            run_picker(&config, cli.provider, shell)
+        }
+    }
+}
+
+fn run_context_preview(config: &Config) -> Result<ExitCode> {
+    let context = CollectedContext::collect(
+        &current_path(),
+        ContextOptions {
+            include_directory: config.include_directory,
+            include_git: config.include_git,
+            ..ContextOptions::default()
+        },
+    )?;
+    println!("{}", context.preview()?);
+    Ok(ExitCode::SUCCESS)
+}
+
+type ProviderResult = Result<GenerationResult, ProviderError>;
+
+struct ActiveRequest {
+    receiver: Receiver<ProviderResult>,
+    cancellation: CancellationToken,
+}
+
+fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result<ExitCode> {
+    let provider: Arc<dyn Provider> = match kind {
+        ProviderKind::Fixture => Arc::new(FixtureProvider),
+        ProviderKind::Openai => Arc::new(OpenAiProvider::new(
+            config
+                .api_key
+                .clone()
+                .context("OPENAI_API_KEY is required for the OpenAI provider")?,
+            config.model.clone(),
+            config.timeout,
+        )?),
+    };
+    let collected = CollectedContext::collect(
+        &current_path(),
+        ContextOptions {
+            include_directory: config.include_directory,
+            include_git: config.include_git,
+            ..ContextOptions::default()
+        },
+    )?;
+    let mut app = app::App {
+        request_timeout: config.timeout,
+        ..app::App::default()
+    };
+    let mut active: Option<ActiveRequest> = None;
+    let bindings = KeyBindings::with_overrides(&config.keys)?;
+    let action = terminal::run(&mut app, &bindings, |app| {
+        if app.phase != app::Phase::Generating {
+            if let Some(request) = active.take() {
+                request.cancellation.cancel();
+            }
+            return None;
+        }
+
+        if let Some(started) = app.request_started
+            && started.elapsed() >= app.request_timeout
+        {
+            if let Some(request) = active.take() {
+                request.cancellation.cancel();
+            }
+            return Some(app::AppEvent::TimedOut);
+        }
+
+        if active.is_none() {
+            let request = GenerationRequest {
+                prompt: app.prompt.clone(),
+                target_shell: shell,
+                platform: collected.platform.clone(),
+                directory: collected.directory.clone(),
+            };
+            if let Err(error) = request.validate() {
+                return Some(app::AppEvent::GenerationFailed(error.to_string()));
+            }
+            let cancellation = CancellationToken::default();
+            let worker_cancellation = cancellation.clone();
+            let provider = Arc::clone(&provider);
+            let (sender, receiver) = mpsc::sync_channel(1);
+            thread::spawn(move || {
+                let result = provider.generate(&request, &worker_cancellation, &|_| {});
+                let _ = sender.send(result);
+            });
+            active = Some(ActiveRequest {
+                receiver,
+                cancellation,
+            });
+        }
+
+        let response = active
+            .as_ref()
+            .and_then(|request| request.receiver.try_recv().ok());
+        response.map(|result| {
+            active = None;
+            match result {
+                Ok(result) => app::AppEvent::GenerationFinished(prepare_candidates(result, shell)),
+                Err(error) => app::AppEvent::GenerationFailed(error.to_string()),
+            }
+        })
+    })?;
+    action.finish().map_err(Into::into)
+}
+
+fn detect_shell() -> Result<TargetShell> {
+    let shell = std::env::var("FZAI_SHELL")
+        .or_else(|_| std::env::var("SHELL"))
+        .context("cannot detect shell; pass --shell bash or --shell zsh")?;
+    TargetShell::from_str(&shell)
+}
+
+fn run_fixture(args: FixtureArgs) -> Result<ExitCode> {
+    write_tty(&args.message)?;
+    match args.action {
+        FixtureAction::Insert => ShellAction::Insert(args.command)
+            .finish()
+            .map_err(Into::into),
+        FixtureAction::Execute => ShellAction::Execute(args.command)
+            .finish()
+            .map_err(Into::into),
+        FixtureAction::Cancel => ShellAction::Cancel.finish().map_err(Into::into),
+        FixtureAction::Error => anyhow::bail!("forced fixture error"),
+    }
+}
+
+fn write_tty(message: &str) -> Result<()> {
+    let mut tty = OpenOptions::new()
+        .write(true)
+        .open("/dev/tty")
+        .context("cannot open /dev/tty for rendering")?;
+    writeln!(tty, "{message}").context("cannot render fixture to /dev/tty")
+}
+
+fn run_doctor(config: &Config) -> ExitCode {
+    println!("fzai {}", env!("CARGO_PKG_VERSION"));
+    println!("protocol: v{PROTOCOL_VERSION}");
+    println!(
+        "os/arch: {}/{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("shell: {}", shell_name());
+    println!("stdin tty: {}", io::stdin().is_terminal());
+    println!("stdout tty: {}", io::stdout().is_terminal());
+    println!("config: {}", config.config_path.display());
+    println!("model: {}", config.model);
+    println!(
+        "credential: {}",
+        if config.api_key.is_some() {
+            "available"
+        } else {
+            "missing"
+        }
+    );
+    println!(
+        "terminal: {}",
+        std::env::var("TERM").unwrap_or_else(|_| "unknown".into())
+    );
+    println!("terminal size: {}", terminal_size());
+    println!("shell integration: {}", integration_status());
+    println!("config permissions: {}", config_permissions(config));
+    ExitCode::SUCCESS
+}
+
+fn terminal_size() -> String {
+    crossterm::terminal::size().map_or_else(
+        |error| format!("unavailable ({error})"),
+        |(width, height)| format!("{width}x{height}"),
+    )
+}
+
+fn integration_status() -> &'static str {
+    if std::env::var_os("FZAI_SHELL_INTEGRATION").is_some() {
+        "loaded"
+    } else {
+        "not detected (source the shell integration)"
+    }
+}
+
+#[cfg(unix)]
+fn config_permissions(config: &Config) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    match std::fs::metadata(&config.config_path) {
+        Ok(metadata) => {
+            let mode = metadata.permissions().mode() & 0o777;
+            if mode.trailing_zeros() >= 6 {
+                format!("secure ({mode:o})")
+            } else {
+                format!(
+                    "too broad ({mode:o}); run chmod 600 {}",
+                    config.config_path.display()
+                )
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => "not created".into(),
+        Err(error) => format!("unavailable ({error})"),
+    }
+}
+
+#[cfg(not(unix))]
+fn config_permissions(_config: &Config) -> String {
+    "not checked on this platform".into()
+}
+
+fn shell_name() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .and_then(|path| {
+            PathBuf::from(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into())
+        })
+        .unwrap_or_else(|| "unknown".into())
+}

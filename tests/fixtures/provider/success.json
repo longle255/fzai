@@ -1,0 +1,15 @@
+{
+  "id": "resp_fixture",
+  "output": [
+    {
+      "type": "message",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "{\"candidates\":[{\"command\":\"find . -type f -mtime -1 -print\",\"explanation\":\"Find files modified in the last day.\",\"assumptions\":[],\"model_risk_hint\":\"low\"}]}"
+        }
+      ]
+    }
+  ]
+}
+

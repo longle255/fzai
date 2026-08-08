@@ -1,0 +1,16 @@
+---
+source: src/ui.rs
+expression: "draw(&populated_app(90, 12), 90, 12)"
+---
+> find . -type f -mtime -1 -print                 │ preview
+                                                  │Finds regular files changed in the last
+                                                  │24 hours.
+                                                  │
+                                                  │syntax: valid
+                                                  │risk: low
+                                                  │assumes: GNU or BSD find is available
+                                                  │
+                                                  │
+                                                  │
+──────────────────────────────────────────────────────────────────────────────────────────
+1/1  > find files modified today

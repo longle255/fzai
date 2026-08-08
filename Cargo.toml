@@ -1,0 +1,51 @@
+[package]
+name = "fzai"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A shell-native terminal assistant for generating reviewable commands"
+license = "MIT"
+repository = "https://github.com/longle255/fzai"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+crossterm = "0.29"
+directories = "6.0"
+ratatui = { version = "0.30", features = ["crossterm"] }
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+schemars = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2.0"
+insta = "1.43"
+predicates = "3.1"
+tempfile = "3.20"
+
+[[bench]]
+name = "startup"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

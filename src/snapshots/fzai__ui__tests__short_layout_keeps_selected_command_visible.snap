@@ -1,0 +1,9 @@
+---
+source: src/ui.rs
+expression: output
+---
+> find . -type f -mtime -1 -print
+
+
+────────────────────────────────────────────────
+1/1  > find files modified today

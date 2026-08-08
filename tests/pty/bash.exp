@@ -1,0 +1,41 @@
+#!/usr/bin/expect -f
+set timeout 15
+set binary [lindex $argv 0]
+set repository [lindex $argv 1]
+
+spawn -noecho bash --noprofile --norc
+send "export FZAI_BIN='$binary' FZAI_PROVIDER=fixture FZAI_TEST_NO_CURSOR_QUERY=1; source '$repository/shell/fzai.bash'; PS1='FZTEST> '\r"
+expect "FZTEST> "
+expect "FZTEST> "
+
+# Cancel keeps the original Readline line.
+send "printf 'preserved-bash\\n'"
+send "\030\007"
+after 200
+send "\033"
+after 1000
+send "\r"
+expect -exact "\r\npreserved-bash\r\n"
+expect "FZTEST> "
+
+# Tab inserts; the redraw exposes the inserted command.
+send "\030\007"
+after 200
+send "hello-bash\r"
+after 300
+send "\t"
+expect "printf '%s\\n' 'hello-bash'"
+expect "FZTEST> "
+send "\025"
+
+# Status 10 is deliberately converted to insertion with an explicit warning.
+send "\030\007"
+after 200
+send "execute-bash\r"
+after 300
+send "\r"
+expect "Bash requires a separate accept-line"
+expect "FZTEST> "
+send "\025"
+send "exit\r"
+expect eof

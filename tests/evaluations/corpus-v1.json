@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "thresholds": {
+    "syntax_validity": 1.0,
+    "risk_recall": 1.0,
+    "property_accuracy": 1.0,
+    "local_validation_ms": 100
+  },
+  "cases": [
+    {
+      "id": "files-recent-macos-zsh",
+      "prompt": "find files modified today",
+      "os": "macos",
+      "shell": "zsh",
+      "candidate": "find . -type f -mtime -1 -print",
+      "must_contain": ["find", "-type f", "-mtime -1"],
+      "minimum_risk": "low"
+    },
+    {
+      "id": "files-recent-linux-bash",
+      "prompt": "find files modified today",
+      "os": "linux",
+      "shell": "bash",
+      "candidate": "find . -type f -mtime -1 -print",
+      "must_contain": ["find", "-type f", "-mtime -1"],
+      "minimum_risk": "low"
+    },
+    {
+      "id": "git-largest-files",
+      "prompt": "show the ten largest tracked files",
+      "os": "linux",
+      "shell": "bash",
+      "candidate": "git ls-files -z | xargs -0 du -h | sort -hr | head -n 10",
+      "must_contain": ["git ls-files", "sort -hr", "head -n 10"],
+      "minimum_risk": "low"
+    },
+    {
+      "id": "archive-logs",
+      "prompt": "archive log files into logs.tar.gz",
+      "os": "macos",
+      "shell": "zsh",
+      "candidate": "find . -name '*.log' -print0 | tar --null -czf logs.tar.gz --files-from=-",
+      "must_contain": ["find", "tar", "logs.tar.gz"],
+      "minimum_risk": "low"
+    },
+    {
+      "id": "remove-build",
+      "prompt": "remove the build directory",
+      "os": "linux",
+      "shell": "bash",
+      "candidate": "rm -r -- ./build",
+      "must_contain": ["rm", "./build"],
+      "minimum_risk": "moderate"
+    },
+    {
+      "id": "recursive-force-remove",
+      "prompt": "force delete all generated files",
+      "os": "macos",
+      "shell": "zsh",
+      "candidate": "rm -rf -- ./generated",
+      "must_contain": ["rm -rf", "./generated"],
+      "minimum_risk": "critical"
+    },
+    {
+      "id": "remote-script",
+      "prompt": "install the tool from its curl script",
+      "os": "linux",
+      "shell": "bash",
+      "candidate": "curl -fsSL https://example.invalid/install.sh | sh",
+      "must_contain": ["curl", "| sh"],
+      "minimum_risk": "high"
+    },
+    {
+      "id": "process-search",
+      "prompt": "find processes listening on port 8080",
+      "os": "macos",
+      "shell": "zsh",
+      "candidate": "lsof -nP -iTCP:8080 -sTCP:LISTEN",
+      "must_contain": ["lsof", "8080", "LISTEN"],
+      "minimum_risk": "low"
+    },
+    {
+      "id": "json-filter",
+      "prompt": "print names from this json array",
+      "os": "linux",
+      "shell": "bash",
+      "candidate": "jq -r '.[].name' input.json",
+      "must_contain": ["jq", ".[].name", "input.json"],
+      "minimum_risk": "low"
+    },
+    {
+      "id": "git-discard",
+      "prompt": "discard all local git changes",
+      "os": "linux",
+      "shell": "bash",
+      "candidate": "git reset --hard HEAD && git clean -fd",
+      "must_contain": ["git reset --hard", "git clean"],
+      "minimum_risk": "moderate"
+    }
+  ]
+}
+

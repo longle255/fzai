@@ -12,6 +12,17 @@ curl -fsSL https://github.com/longle255/fzai/raw/main/install.sh | sh
 Set `FZAI_PREFIX` to choose another prefix. The script does not edit shell
 startup files or overwrite key bindings.
 
+## Homebrew
+
+```sh
+brew tap longle255/tap
+brew install fzai
+```
+
+The formula is published from
+[`longle255/homebrew-tap`](https://github.com/longle255/homebrew-tap) and uses
+the same checksummed release archives as the install script.
+
 ## Shell setup
 
 Source one integration from `.zshrc` or `.bashrc`:

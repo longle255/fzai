@@ -16,3 +16,11 @@ arm64/x86_64, dynamically linked with a maximum GLIBC symbol version of 2.17.
 
 Publish these exact files to the `v0.1.0` release for `longle255/fzai`. The
 formula and install script resolve assets from that repository.
+
+Publication evidence:
+
+- Release: <https://github.com/longle255/fzai/releases/tag/v0.1.0>
+- Homebrew tap: <https://github.com/longle255/homebrew-tap>
+- Clean-prefix install-script smoke test: passed on macOS arm64
+- `brew fetch`, `brew install`, `brew test`, and `brew uninstall`: passed for
+  `longle255/tap/fzai` on macOS arm64

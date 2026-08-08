@@ -119,7 +119,7 @@ shell/OS combinations pass automated PTY tests.
   and dependency supply-chain risk.
 - [x] **FZ-604** Produce checksummed release binaries for macOS/Linux x86_64
   and arm64.
-- [ ] **FZ-605** Publish an install script and Homebrew formula with shell setup
+- [x] **FZ-605** Publish an install script and Homebrew formula with shell setup
   and uninstall documentation.
 - [x] **FZ-606** Write concise onboarding, configuration, provider, privacy,
   safety, compatibility, and troubleshooting docs.

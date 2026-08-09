@@ -1,3 +1,5 @@
+use agents_are_thinking::effect::Effect;
+use agents_are_thinking::effects::BrailleSpin;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -8,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, Phase, RiskLevel};
 
 const SHORT_MAX_HEIGHT: u16 = 5;
+const LOADING_FRAME_MILLIS: u128 = 100;
 
 pub fn render(frame: &mut Frame<'_>, app: &App) {
     let area = frame.area();
@@ -24,14 +27,24 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn render_request(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).split(area);
-    frame.render_widget(
-        Paragraph::new(state_message(app))
-            .style(Style::default().fg(Color::DarkGray))
-            .wrap(Wrap { trim: true }),
-        rows[0],
-    );
-    render_prompt(frame, app, rows[1]);
+    let prompt_height = 2.min(area.height);
+    let available_status_height = area.height.saturating_sub(prompt_height);
+    let status_height = match app.phase {
+        Phase::Error => available_status_height.min(3),
+        _ => available_status_height.min(1),
+    };
+    let prompt_area = Rect {
+        y: area.bottom().saturating_sub(prompt_height),
+        height: prompt_height,
+        ..area
+    };
+    let status_area = Rect {
+        y: prompt_area.y.saturating_sub(status_height),
+        height: status_height,
+        ..area
+    };
+    render_status(frame, app, status_area);
+    render_prompt(frame, app, prompt_area);
 }
 
 fn render_result(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -41,7 +54,13 @@ fn render_result(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_short(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    render_request_summary(frame, app, rows[0]);
     let selected = app
         .selected_candidate()
         .map_or_else(|| state_message(app), |candidate| candidate.command.clone());
@@ -60,14 +79,20 @@ fn render_short(frame: &mut Frame<'_>, app: &App, area: Rect) {
             ),
             Span::raw(selected),
         ])),
-        rows[0],
+        rows[1],
     );
-    render_result_help(frame, app, rows[1]);
+    render_result_help(frame, app, rows[2]);
 }
 
 fn render_candidate(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if let Some(candidate) = app.selected_candidate() {
-        let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
+        let rows = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(area);
+        render_request_summary(frame, app, rows[0]);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
@@ -78,10 +103,12 @@ fn render_candidate(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 ),
                 Span::styled(
                     candidate.command.clone(),
-                    Style::default().add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ])),
-            rows[0],
+            rows[1],
         );
 
         let mut lines = Vec::new();
@@ -110,8 +137,68 @@ fn render_candidate(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 Span::raw(reason.clone()),
             ]));
         }
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), rows[1]);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), rows[2]);
     }
+}
+
+fn render_request_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("Request  ", Style::default().fg(Color::DarkGray)),
+            Span::raw(app.prompt.clone()),
+        ]))
+        .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let line = match app.phase {
+        Phase::Prompt => Line::from(Span::styled(
+            "Type a request, then press Enter",
+            Style::default().fg(Color::DarkGray),
+        )),
+        Phase::Generating => Line::from(vec![
+            Span::styled(
+                loading_indicator(app),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "  Generating command...  ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            key("Esc"),
+            label(" cancel"),
+        ]),
+        Phase::Error => Line::from(vec![
+            Span::styled(
+                "Error  ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                app.error.as_deref().unwrap_or("Unknown error"),
+                Style::default().fg(Color::LightRed),
+            ),
+            Span::styled("  Enter to retry", Style::default().fg(Color::DarkGray)),
+        ]),
+        _ => Line::from(""),
+    };
+    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), area);
+}
+
+fn loading_indicator(app: &App) -> String {
+    let frame = app.request_started.map_or(0, |started| {
+        usize::try_from(started.elapsed().as_millis() / LOADING_FRAME_MILLIS).unwrap_or(usize::MAX)
+    });
+    loading_indicator_frame(frame)
+}
+
+fn loading_indicator_frame(frame: usize) -> String {
+    let mut effect = BrailleSpin::new();
+    let frame = frame % BrailleSpin::cycle_length();
+    (0..=frame).fold(String::new(), |_, _| effect.step())
 }
 
 fn render_result_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -174,14 +261,9 @@ fn label(value: &'static str) -> Span<'static> {
 }
 
 fn render_prompt(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let prefix = match app.phase {
-        Phase::Generating => "* ",
-        Phase::Error => "! ",
-        _ => "> ",
-    };
     let line = Line::from(vec![
         Span::styled(
-            prefix,
+            "> ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -342,5 +424,47 @@ mod tests {
         let output = draw(&populated_app(48, 5), 48, 5);
         assert!(output.contains("find . -type f"));
         assert_snapshot!(output);
+    }
+
+    #[test]
+    fn generating_layout_keeps_request_and_shows_loading_state() {
+        let mut app = App::default();
+        app.prompt = "print the current directory".into();
+        app.cursor = app.prompt.chars().count();
+        app.phase = Phase::Generating;
+
+        let output = draw(&app, 72, 9);
+
+        assert!(output.contains("Generating command"));
+        assert!(output.contains("> print the current directory"));
+    }
+
+    #[test]
+    fn loading_indicator_animates_without_changing_width() {
+        let frames = (0..BrailleSpin::cycle_length())
+            .map(loading_indicator_frame)
+            .collect::<Vec<_>>();
+
+        assert!(frames.windows(2).any(|frames| frames[0] != frames[1]));
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.width() == frames[0].width())
+        );
+    }
+
+    #[test]
+    fn error_layout_shows_message_and_preserves_request() {
+        let mut app = App::default();
+        app.prompt = "print the current directory".into();
+        app.cursor = app.prompt.chars().count();
+        app.phase = Phase::Error;
+        app.error = Some("authentication failed; check OPENAI_API_KEY".into());
+
+        let output = draw(&app, 72, 9);
+
+        assert!(output.contains("Error  authentication failed; check OPENAI_API_KEY"));
+        assert!(output.contains("Enter to retry"));
+        assert!(output.contains("> print the current directory"));
     }
 }

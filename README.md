@@ -231,7 +231,7 @@ These variables configure `install.sh`:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FZAI_VERSION` | `v0.1.1` | Release tag and archive version to install. |
+| `FZAI_VERSION` | `v0.1.2` | Release tag and archive version to install. |
 | `FZAI_PREFIX` | `$HOME/.local` | Installation prefix. The binary goes to `<prefix>/bin` and integrations to `<prefix>/share/fzai`. |
 | `FZAI_REPOSITORY` | `longle255/fzai` | GitHub `owner/repository` used to download release assets. |
 

@@ -2,8 +2,8 @@
 source: src/ui.rs
 expression: output
 ---
+Request  find files modified today
 > find . -type f -mtime -1 -print
-
 
 ────────────────────────────────────────────────
 Esc cancel  Enter use  Tab refine

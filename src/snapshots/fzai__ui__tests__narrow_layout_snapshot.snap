@@ -2,8 +2,8 @@
 source: src/ui.rs
 expression: "draw(&populated_app(48, 9), 48, 9)"
 ---
+Request  find files modified today
 > find . -type f -mtime -1 -print
-
 Finds regular files changed in the last 24
 hours.
 

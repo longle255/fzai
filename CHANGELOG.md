@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.2 - 2026-08-09
+
+- Animate command generation with a stable-width terminal indicator and
+  periodic redraws while the provider request is active.
+- Keep the original request visible with generated results and emphasize the
+  selected command across normal, narrow, and short terminal layouts.
+- Replace symbol-only failure states with wrapped error messages and explicit
+  retry guidance while preserving the user's request.
+
 ## 0.1.1 - 2026-08-09
 
 - Render the TUI directly below the active shell prompt and remove its reserved

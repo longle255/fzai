@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::panic::{self, PanicHookInfo};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::{
     Hide, MoveDown, MoveToColumn, MoveToNextLine, MoveUp, RestorePosition, SavePosition, Show,
@@ -27,6 +27,8 @@ use crate::input::KeyBindings;
 use crate::ui;
 
 pub type InlineTerminal = Terminal<TestBackend>;
+
+const LOADING_REFRESH_INTERVAL: Duration = Duration::from_millis(80);
 
 pub struct TerminalGuard {
     terminal: Option<InlineTerminal>,
@@ -241,6 +243,7 @@ where
     let input = TtyInput::new()?;
     let mut dirty = true;
     let mut previous_size = (0, 0);
+    let mut last_loading_refresh = Instant::now();
     loop {
         let (width, screen_height) = crossterm::terminal::size()?;
         let height = screen_height.clamp(4, 9);
@@ -289,6 +292,12 @@ where
                 guard.restore()?;
                 return Ok(action);
             }
+        }
+        if app.phase == crate::app::Phase::Generating
+            && last_loading_refresh.elapsed() >= LOADING_REFRESH_INTERVAL
+        {
+            dirty = true;
+            last_loading_refresh = Instant::now();
         }
     }
 }

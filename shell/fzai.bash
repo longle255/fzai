@@ -9,7 +9,7 @@ fzai_readline_widget() {
   local original_point="$READLINE_POINT"
   local output status
 
-  output="$($FZAI_BIN --shell bash </dev/tty)"
+  output="$("$FZAI_BIN" --shell bash --shell-widget </dev/tty)"
   status=$?
 
   case "$status" in

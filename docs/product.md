@@ -21,7 +21,7 @@ and working directory.
   terminal.
 - Natural-language input in a compact inline TUI.
 - One primary command and up to three useful alternatives.
-- A preview with an explanation, shell target, and risk signal.
+- A compact result with an explanation, shell target, and risk signal.
 - Insert into the current prompt for editing.
 - Execute in the current shell after an explicit action.
 - Minimal context: OS, architecture, shell, current directory, and explicitly
@@ -50,29 +50,27 @@ and working directory.
 keyboard-first, responsive, and visually native to the terminal. fzai is not a
 desktop window and should not imitate a web application inside the terminal.
 
-The normal-width result view uses a compact split layout:
+The result view uses one compact vertical layout:
 
 ```text
-  command alternatives                 explanation / validation
-  > rg --files ...                     Finds files changed today...
-    find . -type f ...                 shell: zsh
-    fd ...                             syntax: valid
-                                        risk: low
+  > rg --files ...
 
-  1/3  > find files modified today and zip them
+  Finds files changed today without modifying them.
+
+  valid syntax  |  low risk
+  Note  searches from the current directory
+  ------------------------------------------------------------
+  Esc cancel   Enter use command   Tab refine request
 ```
 
 - The selected command is visually obvious without a large highlighted block.
-- The right pane explains flags, assumptions, syntax status, and risk; it does
-  not repeat the command as decorative content.
-- The prompt stays anchored at the bottom, like fzf's reverse layout.
+- The notes explain flags, assumptions, syntax status, and risk directly below
+  the selected command.
 - Colors derive from the terminal theme, with configurable overrides and a
   usable monochrome fallback. No fixed light or dark background is assumed.
-- Borders are restrained and used to separate the preview, not to wrap every
-  element in a box.
-- At narrow widths, candidates become full-width and the preview is toggled on
-  demand. At very short heights, fzai shows the prompt plus the selected result
-  rather than allowing content to overlap.
+- A single restrained rule separates content from the keyboard actions.
+- At narrow widths, notes wrap beneath the command. At very short heights, fzai
+  keeps the selected command and core actions visible.
 - Loading uses a stable-width text/spinner region so the layout does not jump.
 
 ## Interaction contract
@@ -81,7 +79,7 @@ The normal-width result view uses a compact split layout:
 
 1. **Prompt**: the user enters or edits the request.
 2. **Generating**: input stays editable; the request can be cancelled.
-3. **Results**: alternatives appear with a live explanation preview.
+3. **Results**: the selected command appears with its explanation and safety notes.
 4. **Confirm risk**: destructive or privilege-changing commands require a
    second explicit confirmation.
 5. **Return**: fzai restores the terminal and tells the shell widget to cancel,
@@ -93,9 +91,9 @@ The normal-width result view uses a compact split layout:
 | Key | Result |
 | --- | --- |
 | `Up` / `Down` | Select an alternative |
-| `Tab` | Insert selected command into the current line |
-| `Enter` | Execute selected command |
-| `Ctrl+E` | Toggle or focus the explanation preview |
+| `Enter` | Place the selected command on the shell prompt |
+| `Tab` | Refine the request |
+| `Ctrl+Y` | Execute immediately; confirm if high risk |
 | `Esc` / `Ctrl+C` | Cancel and restore the original prompt |
 
 The summon key must be configurable. The installer should detect a conflicting
@@ -123,7 +121,7 @@ These targets separate local interaction cost from model/network latency.
 | Key press to first rendered frame | p95 under 80 ms |
 | Idle picker CPU | effectively 0%, event driven |
 | Packaged binary start | p95 under 40 ms on supported release hardware |
-| Selection and preview response | under 16 ms |
+| Selection and result response | under 16 ms |
 | Cancel to restored prompt | under 50 ms |
 | Local validation after generation | under 100 ms for normal commands |
 
@@ -148,7 +146,7 @@ time to complete alternatives. It depends primarily on provider and model.
 | Invocation | Terminal-scoped, fzf-style inline picker |
 | Shells | zsh and Bash |
 | AI access | User-provided API key; official OpenAI endpoint first, with a provider boundary for compatible endpoints later |
-| Execution | `Enter` executes low-risk commands; risky commands require a separate confirmation |
+| Execution | `Enter` returns the command for review; `Ctrl+Y` executes and risky commands require confirmation |
 | Context | OS, shell, and path by default; filenames and directory metadata are opt-in |
 | Telemetry | Off by default; local diagnostics only unless explicitly enabled |
 

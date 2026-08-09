@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
-use reqwest::StatusCode;
 use reqwest::blocking::Client;
+use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 use serde_json::json;
+use tracing::debug;
 
 use super::{CancellationToken, EventSink, LatencyEvent, Provider, ProviderError};
 use crate::diagnostics::redact;
@@ -34,6 +35,11 @@ impl OpenAiProvider {
         })
     }
 
+    pub fn with_base_url(mut self, base_url: &str) -> Result<Self, ProviderError> {
+        self.endpoint = responses_endpoint(base_url)?;
+        Ok(self)
+    }
+
     fn request_body(&self, request: &GenerationRequest) -> serde_json::Value {
         json!({
             "model": self.model,
@@ -52,6 +58,31 @@ impl OpenAiProvider {
     }
 }
 
+fn responses_endpoint(base_url: &str) -> Result<String, ProviderError> {
+    let base_url = base_url.trim();
+    let parsed = Url::parse(base_url).map_err(|_| invalid_base_url())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(invalid_base_url());
+    }
+
+    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
+    Url::parse(&endpoint).map_err(|_| invalid_base_url())?;
+    Ok(endpoint)
+}
+
+fn invalid_base_url() -> ProviderError {
+    ProviderError::Configuration(
+        "OPENAI_BASE_URL must be an absolute HTTP(S) URL without credentials, query, or fragment"
+            .into(),
+    )
+}
+
 impl Provider for OpenAiProvider {
     fn generate(
         &self,
@@ -66,6 +97,11 @@ impl Provider for OpenAiProvider {
             return Err(ProviderError::Cancelled);
         }
         let started = Instant::now();
+        debug!(
+            endpoint = %self.endpoint,
+            model = %self.model,
+            "starting OpenAI provider request"
+        );
         events.emit(LatencyEvent::Started);
         let response = self
             .client
@@ -73,17 +109,28 @@ impl Provider for OpenAiProvider {
             .bearer_auth(&self.api_key)
             .json(&self.request_body(request))
             .send()
-            .map_err(|error| map_network_error(&error))?;
+            .map_err(|error| {
+                let mapped = map_network_error(&error);
+                debug!(error = %mapped, "OpenAI provider request failed before response");
+                mapped
+            })?;
         events.emit(LatencyEvent::HeadersReceived(started.elapsed()));
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
         let status = response.status();
+        debug!(
+            status = status.as_u16(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "received OpenAI provider response"
+        );
         let body = response
             .text()
             .map_err(|error| ProviderError::Offline(error.to_string()))?;
         if !status.is_success() {
-            return Err(map_status(status, &body));
+            let mapped = map_status(status, &body);
+            debug!(error = %mapped, "OpenAI provider returned an error");
+            return Err(mapped);
         }
         let envelope: ResponseEnvelope = serde_json::from_str(&body)
             .map_err(|error| ProviderError::Malformed(error.to_string()))?;
@@ -96,6 +143,10 @@ impl Provider for OpenAiProvider {
             .validate()
             .map_err(|error| ProviderError::Malformed(error.to_string()))?;
         events.emit(LatencyEvent::Completed(started.elapsed()));
+        debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "completed OpenAI provider request"
+        );
         Ok(result)
     }
 }
@@ -190,9 +241,40 @@ mod tests {
             OpenAiProvider::new("test".into(), "test-model".into(), Duration::from_secs(1))
                 .unwrap();
         let body = provider.request_body(&request());
+        assert_eq!(provider.endpoint, DEFAULT_ENDPOINT);
         assert_eq!(body["store"], false);
         assert_eq!(body["text"]["format"]["type"], "json_schema");
         assert_eq!(body["text"]["format"]["strict"], true);
+    }
+
+    #[test]
+    fn custom_base_url_builds_responses_endpoint() {
+        let provider =
+            OpenAiProvider::new("test".into(), "test-model".into(), Duration::from_secs(1))
+                .unwrap()
+                .with_base_url("https://gateway.example.test/openai/v1/")
+                .unwrap();
+        assert_eq!(
+            provider.endpoint,
+            "https://gateway.example.test/openai/v1/responses"
+        );
+    }
+
+    #[test]
+    fn custom_base_url_rejects_invalid_or_ambiguous_urls() {
+        for base_url in [
+            "",
+            "localhost:8080/v1",
+            "file:///tmp/v1",
+            "https://example.test/v1?q=1",
+            "https://user:password@example.test/v1",
+        ] {
+            let result =
+                OpenAiProvider::new("test".into(), "test-model".into(), Duration::from_secs(1))
+                    .unwrap()
+                    .with_base_url(base_url);
+            assert!(matches!(result, Err(ProviderError::Configuration(_))));
+        }
     }
 
     #[test]
@@ -291,6 +373,11 @@ mod tests {
         let api_key = std::env::var("OPENAI_API_KEY").expect("OPENAI_API_KEY must be set");
         let model = std::env::var("FZAI_MODEL").unwrap_or_else(|_| "gpt-5-mini".into());
         let provider = OpenAiProvider::new(api_key, model, Duration::from_secs(30)).unwrap();
+        let provider = match std::env::var("OPENAI_BASE_URL") {
+            Ok(base_url) => provider.with_base_url(&base_url),
+            Err(_) => Ok(provider),
+        }
+        .unwrap();
         let result = provider
             .generate(&request(), &CancellationToken::default(), &|_| {})
             .unwrap();

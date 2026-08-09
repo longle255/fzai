@@ -9,6 +9,10 @@ or generated command output. `fzai doctor` reports only whether a credential is
 available. Use `FZAI_DEBUG=1` or `--debug` for local diagnostics; secret-like
 values are redacted before they reach stderr.
 
+Setting `OPENAI_BASE_URL` sends requests and the bearer credential to that
+custom endpoint instead. Only use a trusted provider that implements the
+Responses API and Structured Outputs contract expected by fzai.
+
 `fzai context` prints the exact allowlisted context payload. Directory entries
 and Git metadata require `include_directory = true` or `include_git = true` in
 the user config (or the matching environment variable). Context is bounded by
@@ -21,4 +25,3 @@ required.
 
 The application logs no prompt or provider payload at normal verbosity. Crash
 hooks restore raw mode and cursor visibility before printing the panic.
-

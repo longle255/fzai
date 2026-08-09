@@ -43,6 +43,8 @@ pub struct Config {
     pub include_git: bool,
     #[serde(skip_serializing)]
     pub api_key: Option<String>,
+    #[serde(skip_serializing)]
+    pub openai_base_url: Option<String>,
     pub config_path: PathBuf,
     pub warnings: Vec<String>,
     pub keys: BTreeMap<String, String>,
@@ -102,6 +104,7 @@ impl Config {
                 .or(file.include_git)
                 .unwrap_or(false),
             api_key: env::var("OPENAI_API_KEY").ok().or(file.api_key),
+            openai_base_url: env::var("OPENAI_BASE_URL").ok(),
             config_path,
             warnings,
             keys: file.keys.unwrap_or_default(),

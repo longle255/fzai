@@ -12,29 +12,29 @@ expect "FZTEST> "
 send "printf 'preserved-zsh\\n'"
 send "\030\007"
 after 200
-send "\033"
+send "\003"
 after 1000
 send "\r"
 expect -exact "\r\npreserved-zsh\r\n"
 expect "FZTEST> "
 
-# Tab inserts, then the shell's normal Enter executes.
+# Enter inserts, then the shell's normal Enter executes.
 send "\030\007"
 after 200
 send "hello-zsh\r"
 after 300
-send "\t"
+send "\r"
 after 1000
 send "\r"
 expect -exact "\r\nhello-zsh\r\n"
 expect "FZTEST> "
 
-# Enter delegates execution to ZLE accept-line.
+# Ctrl+Y delegates execution to ZLE accept-line.
 send "\030\007"
 after 200
 send "execute-zsh\r"
 after 300
-send "\r"
+send "\031"
 expect -exact "\r\nexecute-zsh\r\n"
 expect "FZTEST> "
 send "exit\r"

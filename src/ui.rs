@@ -2,52 +2,46 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Phase, RiskLevel};
 
-const NORMAL_MIN_WIDTH: u16 = 72;
-const SHORT_MAX_HEIGHT: u16 = 7;
+const SHORT_MAX_HEIGHT: u16 = 5;
 
 pub fn render(frame: &mut Frame<'_>, app: &App) {
     let area = frame.area();
-    if area.height <= SHORT_MAX_HEIGHT {
+    if matches!(app.phase, Phase::Results | Phase::ConfirmRisk) && area.height <= SHORT_MAX_HEIGHT {
         render_short(frame, app, area);
-    } else if area.width < NORMAL_MIN_WIDTH {
-        render_narrow(frame, app, area);
+    } else if matches!(app.phase, Phase::Results | Phase::ConfirmRisk) {
+        render_result(frame, app, area);
     } else {
-        render_split(frame, app, area);
+        render_request(frame, app, area);
     }
     if app.phase == Phase::ConfirmRisk {
         render_confirmation(frame, app, area);
     }
 }
 
-fn render_split(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(area);
-    let panes =
-        Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).split(rows[0]);
-    render_candidates(frame, app, panes[0]);
-    render_preview(frame, app, panes[1], true);
+fn render_request(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).split(area);
+    frame.render_widget(
+        Paragraph::new(state_message(app))
+            .style(Style::default().fg(Color::DarkGray))
+            .wrap(Wrap { trim: true }),
+        rows[0],
+    );
     render_prompt(frame, app, rows[1]);
 }
 
-fn render_narrow(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(2)]).split(area);
-    if app.preview_visible && !app.candidates.is_empty() {
-        let content = Layout::vertical([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(rows[0]);
-        render_candidates(frame, app, content[0]);
-        render_preview(frame, app, content[1], false);
-    } else {
-        render_candidates(frame, app, rows[0]);
-    }
-    render_prompt(frame, app, rows[1]);
+fn render_result(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
+    render_candidate(frame, app, rows[0]);
+    render_result_help(frame, app, rows[1]);
 }
 
 fn render_short(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).split(area);
+    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
     let selected = app
         .selected_candidate()
         .map_or_else(|| state_message(app), |candidate| candidate.command.clone());
@@ -65,87 +59,127 @@ fn render_short(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(selected),
-        ]))
-        .wrap(Wrap { trim: false }),
+        ])),
         rows[0],
     );
-    render_prompt(frame, app, rows[1]);
+    render_result_help(frame, app, rows[1]);
 }
 
-fn render_candidates(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let items = if app.candidates.is_empty() {
-        vec![ListItem::new(state_message(app))]
-    } else {
-        app.candidates
-            .iter()
-            .enumerate()
-            .map(|(index, candidate)| {
-                let marker = if index == app.selected { "> " } else { "  " };
-                let style = if index == app.selected {
+fn render_candidate(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    if let Some(candidate) = app.selected_candidate() {
+        let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    "> ",
                     Style::default()
                         .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                ListItem::new(Line::from(vec![
-                    Span::styled(marker, style),
-                    Span::styled(candidate.command.clone(), style),
-                ]))
-            })
-            .collect()
-    };
-    frame.render_widget(List::new(items), area);
-}
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    candidate.command.clone(),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            rows[0],
+        );
 
-fn render_preview(frame: &mut Frame<'_>, app: &App, area: Rect, bordered: bool) {
-    let mut lines = Vec::new();
-    if let Some(candidate) = app.selected_candidate() {
+        let mut lines = Vec::new();
         lines.push(Line::from(candidate.explanation.clone()));
         lines.push(Line::from(""));
-        lines.push(Line::from(format!(
-            "syntax: {}",
-            match candidate.syntax_valid {
-                Some(true) => "valid",
-                Some(false) => "invalid",
-                None => "unchecked",
-            }
-        )));
         lines.push(Line::from(vec![
-            Span::raw("risk: "),
-            Span::styled(risk_name(candidate.risk), risk_style(candidate.risk)),
+            Span::styled(
+                syntax_name(candidate.syntax_valid),
+                syntax_style(candidate.syntax_valid),
+            ),
+            Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{} risk", risk_name(candidate.risk)),
+                risk_style(candidate.risk),
+            ),
         ]));
         for assumption in &candidate.assumptions {
-            lines.push(Line::from(format!("assumes: {assumption}")));
+            lines.push(Line::from(vec![
+                Span::styled("Note  ", Style::default().fg(Color::DarkGray)),
+                Span::raw(assumption.clone()),
+            ]));
         }
         for reason in &candidate.risk_reasons {
-            lines.push(Line::from(format!("risk: {reason}")));
+            lines.push(Line::from(vec![
+                Span::styled("Risk  ", risk_style(candidate.risk)),
+                Span::raw(reason.clone()),
+            ]));
         }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), rows[1]);
     }
-    let block = bordered.then(|| Block::default().borders(Borders::LEFT).title(" preview "));
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+}
+
+fn render_result_help(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let mut spans = if area.width >= 54 {
+        vec![
+            key("Esc"),
+            label(" cancel   "),
+            key("Enter"),
+            label(" use command   "),
+            key("Tab"),
+            label(" refine request"),
+        ]
+    } else {
+        vec![
+            key("Esc"),
+            label(" cancel  "),
+            key("Enter"),
+            label(" use  "),
+            key("Tab"),
+            label(" refine"),
+        ]
+    };
+    if area.width >= 82 {
+        spans.extend([label("   "), key("Up/Down"), label(" alternatives")]);
+    }
+    if app.candidates.len() > 1 {
+        spans.insert(
+            0,
+            Span::styled(
+                format!("{}/{}   ", app.selected + 1, app.candidates.len()),
+                Style::default().fg(Color::DarkGray),
+            ),
+        );
+    }
     frame.render_widget(
-        match block {
-            Some(block) => paragraph.block(block),
-            None => paragraph,
+        Paragraph::new(Line::from(spans)).block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        ),
+        Rect {
+            y: area.y.saturating_sub(1),
+            height: area.height.saturating_add(1),
+            ..area
         },
-        area,
     );
+}
+
+fn key(value: &'static str) -> Span<'static> {
+    Span::styled(
+        value,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+fn label(value: &'static str) -> Span<'static> {
+    Span::styled(value, Style::default().fg(Color::DarkGray))
 }
 
 fn render_prompt(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let count = if app.candidates.is_empty() {
-        String::new()
-    } else {
-        format!("{}/{}  ", app.selected + 1, app.candidates.len())
-    };
     let prefix = match app.phase {
         Phase::Generating => "* ",
         Phase::Error => "! ",
         _ => "> ",
     };
     let line = Line::from(vec![
-        Span::styled(count, Style::default().fg(Color::DarkGray)),
         Span::styled(
             prefix,
             Style::default()
@@ -223,21 +257,31 @@ fn risk_style(risk: RiskLevel) -> Style {
     }
 }
 
+fn syntax_name(valid: Option<bool>) -> &'static str {
+    match valid {
+        Some(true) => "valid syntax",
+        Some(false) => "invalid syntax",
+        None => "syntax unchecked",
+    }
+}
+
+fn syntax_style(valid: Option<bool>) -> Style {
+    match valid {
+        Some(true) => Style::default().fg(Color::Green),
+        Some(false) => Style::default().fg(Color::Red),
+        None => Style::default().fg(Color::Yellow),
+    }
+}
+
 #[must_use]
 pub fn prompt_cursor_x(app: &App, area: Rect) -> u16 {
-    let count_width = if app.candidates.is_empty() {
-        0
-    } else {
-        u16::try_from(format!("{}/{}  ", app.selected + 1, app.candidates.len()).width())
-            .unwrap_or(u16::MAX)
-    };
     let cursor_byte = app
         .prompt
         .char_indices()
         .nth(app.cursor)
         .map_or(app.prompt.len(), |(index, _)| index);
     let prompt_width = u16::try_from(app.prompt[..cursor_byte].width()).unwrap_or(u16::MAX);
-    area.x + count_width + 2 + prompt_width
+    area.x + 2 + prompt_width
 }
 
 #[cfg(test)]
@@ -285,12 +329,12 @@ mod tests {
 
     #[test]
     fn normal_layout_snapshot() {
-        assert_snapshot!(draw(&populated_app(90, 12), 90, 12));
+        assert_snapshot!(draw(&populated_app(90, 9), 90, 9));
     }
 
     #[test]
     fn narrow_layout_snapshot() {
-        assert_snapshot!(draw(&populated_app(48, 12), 48, 12));
+        assert_snapshot!(draw(&populated_app(48, 9), 48, 9));
     }
 
     #[test]

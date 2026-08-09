@@ -12,28 +12,28 @@ expect "FZTEST> "
 send "printf 'preserved-bash\\n'"
 send "\030\007"
 after 200
-send "\033"
+send "\003"
 after 1000
 send "\r"
 expect -exact "\r\npreserved-bash\r\n"
 expect "FZTEST> "
 
-# Tab inserts; the redraw exposes the inserted command.
+# Enter inserts; the redraw exposes the inserted command.
 send "\030\007"
 after 200
 send "hello-bash\r"
 after 300
-send "\t"
+send "\r"
 expect "printf '%s\\n' 'hello-bash'"
 expect "FZTEST> "
 send "\025"
 
-# Status 10 is deliberately converted to insertion with an explicit warning.
+# Ctrl+Y returns status 10, which Bash converts to insertion with a warning.
 send "\030\007"
 after 200
 send "execute-bash\r"
 after 300
-send "\r"
+send "\031"
 expect "Bash requires a separate accept-line"
 expect "FZTEST> "
 send "\025"

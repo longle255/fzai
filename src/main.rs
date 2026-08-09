@@ -36,6 +36,8 @@ struct Cli {
     provider: ProviderKind,
     #[arg(long, global = true)]
     shell: Option<TargetShellArg>,
+    #[arg(long, global = true, hide = true)]
+    shell_widget: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -63,6 +65,11 @@ impl From<TargetShellArg> for TargetShell {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Print the shell integration setup command.
+    Init {
+        #[arg(long, value_enum)]
+        shell: Option<TargetShellArg>,
+    },
     /// Run a deterministic shell-contract fixture without network access.
     Fixture(FixtureArgs),
     /// Print environment and configuration diagnostics with secrets omitted.
@@ -114,6 +121,7 @@ fn run() -> Result<ExitCode> {
     }
 
     match cli.command {
+        Some(Command::Init { shell }) => run_init(shell),
         Some(Command::Fixture(args)) => run_fixture(args),
         Some(Command::Doctor) => Ok(run_doctor(&config)),
         Some(Command::Protocol) => {
@@ -124,9 +132,25 @@ fn run() -> Result<ExitCode> {
         Some(Command::Context) => run_context_preview(&config),
         None => {
             let shell = cli.shell.map(Into::into).map_or_else(detect_shell, Ok)?;
-            run_picker(&config, cli.provider, shell)
+            run_picker(&config, cli.provider, shell, cli.shell_widget)
         }
     }
+}
+
+fn run_init(shell: Option<TargetShellArg>) -> Result<ExitCode> {
+    let shell = shell.map(Into::into).map_or_else(detect_shell, Ok)?;
+    let shell_name = match shell {
+        TargetShell::Bash => "bash",
+        TargetShell::Zsh => "zsh",
+    };
+    let integration = format!("$HOME/.local/share/fzai/fzai.{shell_name}");
+    println!("Detected shell: {shell_name}");
+    println!("Add this line to your {shell_name} startup file:");
+    println!("source {integration}");
+    println!();
+    println!("Then restart the shell or run: source {integration}");
+    println!("Run `fzai doctor` to verify the integration.");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_context_preview(config: &Config) -> Result<ExitCode> {
@@ -149,17 +173,30 @@ struct ActiveRequest {
     cancellation: CancellationToken,
 }
 
-fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result<ExitCode> {
+fn run_picker(
+    config: &Config,
+    kind: ProviderKind,
+    shell: TargetShell,
+    shell_widget: bool,
+) -> Result<ExitCode> {
     let provider: Arc<dyn Provider> = match kind {
         ProviderKind::Fixture => Arc::new(FixtureProvider),
-        ProviderKind::Openai => Arc::new(OpenAiProvider::new(
-            config
-                .api_key
-                .clone()
-                .context("OPENAI_API_KEY is required for the OpenAI provider")?,
-            config.model.clone(),
-            config.timeout,
-        )?),
+        ProviderKind::Openai => {
+            let provider = OpenAiProvider::new(
+                config
+                    .api_key
+                    .clone()
+                    .context("OPENAI_API_KEY is required for the OpenAI provider")?,
+                config.model.clone(),
+                config.timeout,
+            )?;
+            let provider = if let Some(base_url) = config.openai_base_url.as_deref() {
+                provider.with_base_url(base_url)?
+            } else {
+                provider
+            };
+            Arc::new(provider)
+        }
     };
     let collected = CollectedContext::collect(
         &current_path(),
@@ -175,7 +212,7 @@ fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result
     };
     let mut active: Option<ActiveRequest> = None;
     let bindings = KeyBindings::with_overrides(&config.keys)?;
-    let action = terminal::run(&mut app, &bindings, |app| {
+    let action = terminal::run(&mut app, &bindings, shell_widget, |app| {
         if app.phase != app::Phase::Generating {
             if let Some(request) = active.take() {
                 request.cancellation.cancel();
@@ -272,6 +309,13 @@ fn run_doctor(config: &Config) -> ExitCode {
     println!("stdout tty: {}", io::stdout().is_terminal());
     println!("config: {}", config.config_path.display());
     println!("model: {}", config.model);
+    println!(
+        "provider base URL: {}",
+        config
+            .openai_base_url
+            .as_deref()
+            .unwrap_or("https://api.openai.com/v1")
+    );
     println!(
         "credential: {}",
         if config.api_key.is_some() {

@@ -15,6 +15,7 @@ pub enum Command {
     ConfirmExecute,
     Previous,
     Next,
+    Refine,
     Preview,
 }
 
@@ -29,6 +30,7 @@ impl FromStr for Command {
             "confirm" | "confirm_execute" => Ok(Self::ConfirmExecute),
             "previous" => Ok(Self::Previous),
             "next" => Ok(Self::Next),
+            "refine" | "refine_prompt" => Ok(Self::Refine),
             "preview" | "toggle_preview" => Ok(Self::Preview),
             _ => bail!("unknown key command {value:?}"),
         }
@@ -80,12 +82,11 @@ impl Default for KeyBindings {
             bindings: HashMap::from([
                 ("esc".parse().unwrap(), Command::Cancel),
                 ("ctrl+c".parse().unwrap(), Command::Cancel),
-                ("tab".parse().unwrap(), Command::InsertResult),
-                ("enter".parse().unwrap(), Command::Execute),
+                ("tab".parse().unwrap(), Command::Refine),
+                ("enter".parse().unwrap(), Command::InsertResult),
                 ("ctrl+y".parse().unwrap(), Command::ConfirmExecute),
                 ("up".parse().unwrap(), Command::Previous),
                 ("down".parse().unwrap(), Command::Next),
-                ("ctrl+e".parse().unwrap(), Command::Preview),
             ]),
         }
     }
@@ -115,18 +116,25 @@ impl KeyBindings {
             modifiers: key.modifiers,
         };
         if let Some(command) = self.bindings.get(&chord) {
-            return Some(match command {
-                Command::Cancel => AppEvent::Cancel,
-                Command::InsertResult => AppEvent::RequestInsert,
-                Command::Execute if phase == Phase::Prompt || phase == Phase::Error => {
-                    AppEvent::SubmitPrompt
+            return match (command, phase) {
+                (Command::Cancel, _) => Some(AppEvent::Cancel),
+                (Command::InsertResult, Phase::Prompt | Phase::Error) => {
+                    Some(AppEvent::SubmitPrompt)
                 }
-                Command::Execute => AppEvent::RequestExecute,
-                Command::ConfirmExecute => AppEvent::ConfirmExecute,
-                Command::Previous => AppEvent::SelectPrevious,
-                Command::Next => AppEvent::SelectNext,
-                Command::Preview => AppEvent::TogglePreview,
-            });
+                (Command::InsertResult, Phase::Results) => Some(AppEvent::RequestInsert),
+                (Command::Execute | Command::ConfirmExecute, Phase::Results) => {
+                    Some(AppEvent::RequestExecute)
+                }
+                (Command::Execute | Command::ConfirmExecute, Phase::ConfirmRisk) => {
+                    Some(AppEvent::ConfirmExecute)
+                }
+                (Command::Refine | Command::Preview, Phase::Results) => {
+                    Some(AppEvent::RefinePrompt)
+                }
+                (Command::Previous, _) => Some(AppEvent::SelectPrevious),
+                (Command::Next, _) => Some(AppEvent::SelectNext),
+                _ => None,
+            };
         }
         match key.code {
             KeyCode::Char(character)
@@ -177,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_submits_prompt_but_executes_result() {
+    fn enter_submits_prompt_but_inserts_result() {
         let bindings = KeyBindings::default();
         let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(
@@ -186,7 +194,33 @@ mod tests {
         );
         assert_eq!(
             bindings.event(key, Phase::Results),
+            Some(AppEvent::RequestInsert)
+        );
+    }
+
+    #[test]
+    fn tab_refines_and_ctrl_y_executes() {
+        let bindings = KeyBindings::default();
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                Phase::Results
+            ),
+            Some(AppEvent::RefinePrompt)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+                Phase::Results
+            ),
             Some(AppEvent::RequestExecute)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+                Phase::ConfirmRisk
+            ),
+            Some(AppEvent::ConfirmExecute)
         );
     }
 }

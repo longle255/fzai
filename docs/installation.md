@@ -29,6 +29,7 @@ Source one integration from `.zshrc` or `.bashrc`:
 
 ```sh
 export OPENAI_API_KEY="..."
+# Optional: export OPENAI_BASE_URL="https://gateway.example.com/v1"
 export FZAI_BINDING='^X^G'
 source "$HOME/.local/share/fzai/fzai.zsh"  # zsh
 # source "$HOME/.local/share/fzai/fzai.bash"  # Bash
@@ -37,6 +38,9 @@ source "$HOME/.local/share/fzai/fzai.zsh"  # zsh
 Run `fzai doctor` if the binding does not summon the picker. It reports shell,
 TTY, terminal, configuration, credential availability, and integration status
 without revealing secrets.
+
+`fzai init --shell zsh` (or `--shell bash`) prints the integration `source`
+line for the shell startup file without modifying it.
 
 ## Uninstall
 

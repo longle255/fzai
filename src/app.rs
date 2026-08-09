@@ -42,7 +42,7 @@ pub enum AppEvent {
     GenerationFailed(String),
     SelectPrevious,
     SelectNext,
-    TogglePreview,
+    RefinePrompt,
     RequestInsert,
     RequestExecute,
     ConfirmExecute,
@@ -58,7 +58,6 @@ pub struct App {
     pub cursor: usize,
     pub candidates: Vec<Candidate>,
     pub selected: usize,
-    pub preview_visible: bool,
     pub error: Option<String>,
     pub terminal_size: (u16, u16),
     pub request_started: Option<Instant>,
@@ -73,7 +72,6 @@ impl Default for App {
             cursor: 0,
             candidates: Vec::new(),
             selected: 0,
-            preview_visible: true,
             error: None,
             terminal_size: (80, 12),
             request_started: None,
@@ -145,7 +143,12 @@ impl App {
             AppEvent::SelectNext if !self.candidates.is_empty() => {
                 self.selected = (self.selected + 1).min(self.candidates.len() - 1);
             }
-            AppEvent::TogglePreview => self.preview_visible = !self.preview_visible,
+            AppEvent::RefinePrompt if self.phase == Phase::Results => {
+                self.phase = Phase::Prompt;
+                self.candidates.clear();
+                self.selected = 0;
+                self.error = None;
+            }
             AppEvent::RequestInsert => {
                 if let Some(candidate) = self.selected_candidate() {
                     return Some(ShellAction::Insert(candidate.command.clone()));
@@ -236,5 +239,21 @@ mod tests {
         app.update(AppEvent::GenerationFinished(vec![]));
         assert_eq!(app.phase, Phase::Error);
         assert!(app.error.as_deref().unwrap().contains("No command"));
+    }
+
+    #[test]
+    fn refine_returns_to_the_request() {
+        let mut app = App::default();
+        app.prompt = "show the latest log".into();
+        app.cursor = app.prompt.chars().count();
+        app.update(AppEvent::GenerationFinished(vec![candidate(
+            RiskLevel::Low,
+        )]));
+
+        app.update(AppEvent::RefinePrompt);
+
+        assert_eq!(app.phase, Phase::Prompt);
+        assert_eq!(app.prompt, "show the latest log");
+        assert!(app.candidates.is_empty());
     }
 }

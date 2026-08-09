@@ -62,6 +62,8 @@ pub enum ProviderError {
     Authentication,
     #[error("provider rate limit reached; retry later")]
     RateLimited,
+    #[error("invalid provider configuration: {0}")]
+    Configuration(String),
     #[error("network unavailable: {0}")]
     Offline(String),
     #[error("provider returned malformed output: {0}")]

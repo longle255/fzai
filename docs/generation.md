@@ -1,9 +1,10 @@
 # Provider and generation behavior
 
-The launch provider uses `POST /v1/responses` at the official OpenAI endpoint,
-with `store: false` and strict Structured Outputs through `text.format`. The
-schema accepts one to four candidates and applies byte, item, assumption, and
-control-character limits again after decoding.
+The launch provider uses `POST /v1/responses` at the official OpenAI endpoint by
+default. When `OPENAI_BASE_URL` is set, fzai instead posts to `/responses` below
+that base URL. Requests use `store: false` and strict Structured Outputs through
+`text.format`. The schema accepts one to four candidates and applies byte, item,
+assumption, and control-character limits again after decoding.
 
 Requests carry a shell-specific system instruction that treats prompts and
 filenames as untrusted data. Provider output then passes through local schema
@@ -26,4 +27,3 @@ first reviewable result. Local fixture measurement shows rendering and
 validation are below the interaction budget; provider network time dominates.
 Streaming can be reconsidered only if beta measurements show a meaningful
 reduction in time to first reviewable candidate, not merely time to first byte.
-

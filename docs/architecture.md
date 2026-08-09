@@ -90,11 +90,11 @@ by a cancellable background worker. UI redraws happen only for input, resize,
 streamed provider output, or state changes. Terminal restoration must use both
 a normal cleanup guard and panic handling.
 
-The default presentation follows fzf's reverse, terminal-native layout: query
-at the bottom, alternatives in a left pane, and preview in a right pane. Layout
-is a rendering concern rather than app state, allowing the same state machine
-to use a stacked narrow-terminal view. Theme colors come from terminal defaults
-unless the user configures them.
+The default presentation follows fzf's dense, terminal-native character: the
+selected command appears first, followed by its explanation and safety notes in
+one compact vertical result view. A footer lists the available actions. Layout
+is a rendering concern rather than app state, and theme colors come from
+terminal defaults unless the user configures them.
 
 ### Generation boundary
 
@@ -120,11 +120,11 @@ and control characters are validated before results reach the UI. Risk is
 recomputed locally; the model's risk hint is explanatory only.
 
 The launch adapter targets the official OpenAI Responses API using a
-user-provided key. Its Structured Outputs mode constrains the response to a
-strict JSON schema via `text.format`; fzai still validates the decoded data and
-applies local syntax and risk checks. The provider boundary should not pretend
-all "OpenAI-compatible" endpoints implement Responses or Structured Outputs in
-the same way. A compatibility adapter can be added and tested separately.
+user-provided key, or a custom base selected with `OPENAI_BASE_URL`. Its
+Structured Outputs mode constrains the response to a strict JSON schema via
+`text.format`; fzai still validates the decoded data and applies local syntax
+and risk checks. Custom endpoints are expected to implement the same Responses
+and Structured Outputs contract.
 
 Official reference: [Structured model outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
 

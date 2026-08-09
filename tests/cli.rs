@@ -36,3 +36,17 @@ fn context_preview_is_allowlisted_by_default() {
         .stdout(predicate::str::contains("visible_entries").not())
         .stdout(predicate::str::contains("super-secret").not());
 }
+
+#[test]
+fn invalid_openai_base_url_is_rejected_at_startup() {
+    Command::cargo_bin("fzai")
+        .unwrap()
+        .env("OPENAI_API_KEY", "test-key")
+        .env("OPENAI_BASE_URL", "not-an-absolute-url")
+        .args(["--shell", "zsh"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "OPENAI_BASE_URL must be an absolute HTTP(S) URL",
+        ));
+}

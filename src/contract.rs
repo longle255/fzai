@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
@@ -33,7 +34,27 @@ impl ShellAction {
     }
 
     pub fn finish(&self) -> io::Result<ExitCode> {
-        self.write_stdout(io::stdout().lock())?;
+        match std::env::var("FZAI_RESULT_FD") {
+            Ok(fd) if fd == "3" => {
+                // Shell adapters duplicate their capture pipe onto fd 3 before sending stdout to
+                // /dev/tty, where Crossterm emits terminal-control queries.
+                let output = OpenOptions::new().write(true).open("/dev/fd/3")?;
+                self.write_stdout(output)?;
+            }
+            Ok(fd) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("FZAI_RESULT_FD must be 3, got {fd:?}"),
+                ));
+            }
+            Err(std::env::VarError::NotPresent) => self.write_stdout(io::stdout().lock())?,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "FZAI_RESULT_FD must be valid Unicode",
+                ));
+            }
+        }
         Ok(ExitCode::from(self.exit_code()))
     }
 }

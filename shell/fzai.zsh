@@ -9,7 +9,7 @@ function fzai-zle-widget() {
   local original_cursor="$CURSOR"
   local output result_status
 
-  output="$("$FZAI_BIN" --shell zsh --shell-widget </dev/tty)"
+  output="$("$FZAI_BIN" --shell zsh </dev/tty)"
   result_status=$?
 
   case "$result_status" in

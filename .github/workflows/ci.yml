@@ -30,6 +30,7 @@ jobs:
         run: |
           expect tests/pty/zsh.exp target/debug/fzai "$PWD"
           expect tests/pty/bash.exp target/debug/fzai "$PWD"
+          expect tests/pty/inline-startup.exp target/debug/fzai "$PWD"
 
   supply-chain:
     runs-on: ubuntu-latest

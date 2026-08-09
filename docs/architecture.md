@@ -81,9 +81,10 @@ Split crates only after a real reuse or compile-time boundary appears.
 
 ### TUI
 
-Ratatui with a Crossterm backend is the proposed UI layer. Ratatui 0.30 has an
-inline viewport and explicit terminal restoration APIs; Crossterm provides raw
-keyboard events and terminal manipulation across the target operating systems.
+Ratatui is the UI layout layer. The renderer paints its buffer into a saved,
+relative terminal region; Crossterm provides raw keyboard events and terminal
+manipulation across the target operating systems. Startup does not use a cursor
+position query, because shell widgets capture standard output for their result.
 
 The event loop should be blocking and event-driven, with generation performed
 by a cancellable background worker. UI redraws happen only for input, resize,

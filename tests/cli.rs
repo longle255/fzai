@@ -13,6 +13,16 @@ fn protocol_is_machine_readable() {
 }
 
 #[test]
+fn legacy_shell_widget_flag_remains_accepted() {
+    Command::cargo_bin("fzai")
+        .unwrap()
+        .args(["--shell-widget", "protocol"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fzai-shell-protocol=1"));
+}
+
+#[test]
 fn doctor_does_not_print_credentials() {
     Command::cargo_bin("fzai")
         .unwrap()

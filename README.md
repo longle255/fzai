@@ -231,7 +231,7 @@ These variables configure `install.sh`:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FZAI_VERSION` | `v0.1.0` | Release tag and archive version to install. |
+| `FZAI_VERSION` | `v0.1.1` | Release tag and archive version to install. |
 | `FZAI_PREFIX` | `$HOME/.local` | Installation prefix. The binary goes to `<prefix>/bin` and integrations to `<prefix>/share/fzai`. |
 | `FZAI_REPOSITORY` | `longle255/fzai` | GitHub `owner/repository` used to download release assets. |
 
@@ -242,9 +242,7 @@ users should leave them unset:
 
 | Setting | Purpose |
 | --- | --- |
-| `--shell-widget` | Hidden flag used by bundled shell adapters to enable widget-specific terminal behavior. |
 | `FZAI_RESULT_FD` | Redirect the exact shell action result to file descriptor `3`. Any other value is rejected. |
-| `FZAI_TEST_NO_CURSOR_QUERY` | Disable the terminal cursor-position query for deterministic PTY tests. |
 
 `fzai protocol` reports the stable action statuses: insert `0`, execute `10`,
 cancel `130`; errors use `1`.
@@ -257,6 +255,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
 expect tests/pty/zsh.exp "$PWD/target/debug/fzai" "$PWD"
 expect tests/pty/bash.exp "$PWD/target/debug/fzai" "$PWD"
+expect tests/pty/inline-startup.exp "$PWD/target/debug/fzai" "$PWD"
 ```
 
 ## Documentation

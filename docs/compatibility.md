@@ -1,8 +1,9 @@
 # Compatibility
 
 Automated tests cover zsh 5.9 and Bash 3.2 or newer on the macOS and Ubuntu CI
-runners. The inline viewport relies on ordinary ANSI cursor movement through
-Crossterm and does not enter the alternate screen.
+runners. The inline viewport uses saved-position and relative ANSI cursor
+movement through Crossterm and does not query cursor position or enter the
+alternate screen.
 
 | Environment | Status | Notes |
 | --- | --- | --- |

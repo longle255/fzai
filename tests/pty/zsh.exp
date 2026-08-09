@@ -4,7 +4,8 @@ set binary [lindex $argv 0]
 set repository [lindex $argv 1]
 
 spawn -noecho zsh -f
-send "export FZAI_BIN='$binary' FZAI_PROVIDER=fixture FZAI_TEST_NO_CURSOR_QUERY=1; source '$repository/shell/fzai.zsh'; PS1='FZTEST> '\r"
+expect "% "
+send "export FZAI_BIN='$binary' FZAI_PROVIDER=fixture; source '$repository/shell/fzai.zsh'; PS1='FZTEST> '\r"
 expect "FZTEST> "
 expect "FZTEST> "
 

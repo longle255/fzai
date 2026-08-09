@@ -36,8 +36,8 @@ struct Cli {
     provider: ProviderKind,
     #[arg(long, global = true)]
     shell: Option<TargetShellArg>,
-    #[arg(long, global = true, hide = true)]
-    shell_widget: bool,
+    #[arg(long = "shell-widget", global = true, hide = true)]
+    _shell_widget: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -132,7 +132,7 @@ fn run() -> Result<ExitCode> {
         Some(Command::Context) => run_context_preview(&config),
         None => {
             let shell = cli.shell.map(Into::into).map_or_else(detect_shell, Ok)?;
-            run_picker(&config, cli.provider, shell, cli.shell_widget)
+            run_picker(&config, cli.provider, shell)
         }
     }
 }
@@ -173,12 +173,7 @@ struct ActiveRequest {
     cancellation: CancellationToken,
 }
 
-fn run_picker(
-    config: &Config,
-    kind: ProviderKind,
-    shell: TargetShell,
-    shell_widget: bool,
-) -> Result<ExitCode> {
+fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result<ExitCode> {
     let provider: Arc<dyn Provider> = match kind {
         ProviderKind::Fixture => Arc::new(FixtureProvider),
         ProviderKind::Openai => {
@@ -212,7 +207,7 @@ fn run_picker(
     };
     let mut active: Option<ActiveRequest> = None;
     let bindings = KeyBindings::with_overrides(&config.keys)?;
-    let action = terminal::run(&mut app, &bindings, shell_widget, |app| {
+    let action = terminal::run(&mut app, &bindings, |app| {
         if app.phase != app::Phase::Generating {
             if let Some(request) = active.take() {
                 request.cancellation.cancel();

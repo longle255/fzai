@@ -34,6 +34,7 @@ pub struct TerminalGuard {
     terminal: Option<InlineTerminal>,
     output: File,
     height: u16,
+    presented: Option<Buffer>,
 }
 
 impl TerminalGuard {
@@ -54,6 +55,7 @@ impl TerminalGuard {
             terminal: Some(terminal),
             output,
             height,
+            presented: None,
         })
     }
 
@@ -77,28 +79,32 @@ impl TerminalGuard {
             )
             .expect("test backend initialization is infallible"),
         );
+        self.presented = None;
         Ok(())
     }
 
     pub fn present(&mut self, app: &App) -> io::Result<()> {
         let terminal = self.terminal.as_ref().expect("terminal guard is active");
-        present_buffer(&mut self.output, terminal.backend().buffer())?;
-        let area = terminal.backend().buffer().area;
+        let buffer = terminal.backend().buffer();
+        let mut update = Vec::new();
+        queue!(update, Hide)?;
+        present_buffer(&mut update, buffer, self.presented.as_ref())?;
+        let area = buffer.area;
         if matches!(
             app.phase,
             crate::app::Phase::Prompt | crate::app::Phase::Generating | crate::app::Phase::Error
         ) {
             let x = ui::prompt_cursor_x(app, area).min(area.right().saturating_sub(1));
             queue!(
-                self.output,
+                update,
                 RestorePosition,
                 MoveDown(area.height.saturating_sub(1)),
                 MoveToColumn(x),
                 Show
             )?;
-        } else {
-            queue!(self.output, Hide)?;
         }
+        self.output.write_all(&update)?;
+        self.presented = Some(buffer.clone());
         self.output.flush()
     }
 
@@ -141,13 +147,30 @@ fn clear_widget_space(output: &mut impl Write) -> io::Result<()> {
     )
 }
 
-fn present_buffer(output: &mut impl Write, buffer: &Buffer) -> io::Result<()> {
+fn present_buffer(
+    output: &mut impl Write,
+    buffer: &Buffer,
+    previous: Option<&Buffer>,
+) -> io::Result<()> {
     let mut foreground = Color::Reset;
     let mut background = Color::Reset;
     let mut modifiers = Modifier::empty();
+    let mut rendered = false;
     for y in 0..buffer.area.height {
-        queue!(output, RestorePosition, MoveDown(y), MoveToColumn(0))?;
-        for x in 0..buffer.area.width {
+        let changed = |x| {
+            previous.is_none_or(|previous| {
+                previous.area != buffer.area || previous[(x, y)] != buffer[(x, y)]
+            })
+        };
+        let Some(start) = (0..buffer.area.width).find(|&x| changed(x)) else {
+            continue;
+        };
+        let end = (start..buffer.area.width)
+            .rfind(|&x| changed(x))
+            .unwrap_or(start);
+        rendered = true;
+        queue!(output, RestorePosition, MoveDown(y), MoveToColumn(start))?;
+        for x in start..=end {
             let cell = &buffer[(x, y)];
             if cell.modifier != modifiers {
                 queue!(output, SetAttribute(Attribute::Reset))?;
@@ -165,7 +188,10 @@ fn present_buffer(output: &mut impl Write, buffer: &Buffer) -> io::Result<()> {
             queue!(output, Print(cell.symbol()))?;
         }
     }
-    queue!(output, ResetColor, SetAttribute(Attribute::Reset))
+    if rendered {
+        queue!(output, ResetColor, SetAttribute(Attribute::Reset))?;
+    }
+    Ok(())
 }
 
 fn queue_modifiers(output: &mut impl Write, modifiers: Modifier) -> io::Result<()> {
@@ -255,6 +281,13 @@ where
             app.update(AppEvent::Resize { width, height });
             dirty = true;
         }
+        if let Some(event) = on_event(app) {
+            dirty = true;
+            if let Some(action) = app.update(event) {
+                guard.restore()?;
+                return Ok(action);
+            }
+        }
         if dirty {
             guard
                 .terminal()
@@ -275,14 +308,6 @@ where
                 .expect("test backend drawing is infallible");
             guard.present(app)?;
             dirty = false;
-        }
-
-        if let Some(event) = on_event(app) {
-            dirty = true;
-            if let Some(action) = app.update(event) {
-                guard.restore()?;
-                return Ok(action);
-            }
         }
         if let Some(key) = input.read_key(Duration::from_millis(50))?
             && let Some(event) = bindings.event(key, app.phase)
@@ -428,5 +453,26 @@ mod tests {
         reserve_widget_space(&mut output, 4).unwrap();
         assert!(!output.windows(4).any(|bytes| bytes == b"\x1b[6n"));
         assert_eq!(output.windows(2).filter(|pair| *pair == b"\r\n").count(), 3);
+    }
+
+    #[test]
+    fn unchanged_cells_are_not_repainted() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+        buffer[(0, 0)].set_symbol("a");
+        buffer[(1, 0)].set_symbol("b");
+        let mut previous = buffer.clone();
+        buffer[(1, 0)].set_symbol("c");
+
+        let mut output = Vec::new();
+        present_buffer(&mut output, &buffer, Some(&previous)).unwrap();
+
+        let rendered = String::from_utf8_lossy(&output);
+        assert!(rendered.contains('c'));
+        assert!(!rendered.contains('a'));
+
+        previous[(1, 0)].set_symbol("c");
+        output.clear();
+        present_buffer(&mut output, &buffer, Some(&previous)).unwrap();
+        assert!(output.is_empty());
     }
 }

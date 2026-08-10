@@ -1,13 +1,10 @@
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub use crate::candidate::{Candidate, RiskLevel};
 use crate::contract::ShellAction;
-use crate::generation::MAX_CANDIDATES;
-use crate::history::{HistoryRecord, MAX_HISTORY_RECORDS};
-
-const MAX_STREAMED_OUTPUT_BYTES: usize = 256 * 1024;
+use crate::history::{HistoryRecord, retain_newest_records};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -20,26 +17,6 @@ pub enum Phase {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RiskLevel {
-    Low,
-    Moderate,
-    High,
-    Critical,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Candidate {
-    pub command: String,
-    pub explanation: String,
-    pub assumptions: Vec<String>,
-    pub risk: RiskLevel,
-    pub risk_reasons: Vec<String>,
-    pub syntax_valid: Option<bool>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
     Insert(char),
@@ -47,7 +24,7 @@ pub enum AppEvent {
     MoveCursorLeft,
     MoveCursorRight,
     SubmitPrompt,
-    GenerationDelta(String),
+    GenerationPreview(Vec<String>),
     GenerationFinished(Vec<Candidate>),
     GenerationFailed(String),
     SelectPrevious,
@@ -74,9 +51,8 @@ pub struct App {
     pub selected: usize,
     pub error: Option<String>,
     pub terminal_size: (u16, u16),
-    pub request_started: Option<Instant>,
-    pub request_timeout: Duration,
-    streamed_output: String,
+    request_started: Option<Instant>,
+    request_timeout: Duration,
     streamed_commands: Vec<String>,
     history_records: Vec<HistoryRecord>,
     history_index: Option<usize>,
@@ -96,7 +72,6 @@ impl Default for App {
             terminal_size: (80, 12),
             request_started: None,
             request_timeout: Duration::from_secs(20),
-            streamed_output: String::new(),
             streamed_commands: Vec::new(),
             history_records: Vec::new(),
             history_index: None,
@@ -108,9 +83,10 @@ impl Default for App {
 
 impl App {
     #[must_use]
-    pub fn with_history(history_records: Vec<HistoryRecord>) -> Self {
+    pub fn with_history(mut history_records: Vec<HistoryRecord>) -> Self {
+        retain_newest_records(&mut history_records);
         Self {
-            history_records: newest_history(history_records),
+            history_records,
             ..Self::default()
         }
     }
@@ -151,6 +127,23 @@ impl App {
         &self.streamed_commands
     }
 
+    pub fn set_request_timeout(&mut self, timeout: Duration) {
+        self.request_timeout = timeout;
+    }
+
+    #[must_use]
+    pub fn generation_elapsed(&self) -> Option<Duration> {
+        self.request_started.map(|started| started.elapsed())
+    }
+
+    #[must_use]
+    pub fn generation_timed_out(&self) -> bool {
+        self.phase == Phase::Generating
+            && self
+                .generation_elapsed()
+                .is_some_and(|elapsed| elapsed >= self.request_timeout)
+    }
+
     pub fn update(&mut self, event: AppEvent) -> Option<ShellAction> {
         if self.update_generation_event(&event) || self.update_history_event(&event) {
             return None;
@@ -184,7 +177,6 @@ impl App {
             AppEvent::SubmitPrompt if !self.prompt.trim().is_empty() => {
                 self.phase = Phase::Generating;
                 self.error = None;
-                self.streamed_output.clear();
                 self.streamed_commands.clear();
                 self.request_started = Some(Instant::now());
             }
@@ -192,7 +184,6 @@ impl App {
                 self.request_started = None;
                 self.phase = Phase::Error;
                 self.error = Some(message);
-                self.streamed_output.clear();
                 self.streamed_commands.clear();
             }
             AppEvent::SelectPrevious if !self.candidates.is_empty() => {
@@ -241,7 +232,6 @@ impl App {
                 self.request_started = None;
                 self.phase = Phase::Error;
                 self.error = Some("The request timed out. Check your connection.".into());
-                self.streamed_output.clear();
                 self.streamed_commands.clear();
             }
             AppEvent::Resize { width, height } => self.terminal_size = (width, height),
@@ -252,20 +242,14 @@ impl App {
 
     fn update_generation_event(&mut self, event: &AppEvent) -> bool {
         match event {
-            AppEvent::GenerationDelta(delta) if self.phase == Phase::Generating => {
-                if self.streamed_output.len().saturating_add(delta.len())
-                    <= MAX_STREAMED_OUTPUT_BYTES
-                {
-                    self.streamed_output.push_str(delta);
-                    self.streamed_commands = command_previews(&self.streamed_output);
-                }
+            AppEvent::GenerationPreview(commands) if self.phase == Phase::Generating => {
+                self.streamed_commands.clone_from(commands);
             }
-            AppEvent::GenerationDelta(_) => {}
+            AppEvent::GenerationPreview(_) => {}
             AppEvent::GenerationFinished(candidates) if candidates.is_empty() => {
                 self.request_started = None;
                 self.selected = 0;
                 self.candidates.clear();
-                self.streamed_output.clear();
                 self.streamed_commands.clear();
                 self.phase = Phase::Error;
                 self.error = Some(
@@ -275,13 +259,12 @@ impl App {
             AppEvent::GenerationFinished(candidates) => {
                 self.request_started = None;
                 self.selected = 0;
-                self.streamed_output.clear();
                 self.streamed_commands.clear();
                 self.history_records.push(HistoryRecord {
                     prompt: self.prompt.clone(),
                     candidates: candidates.clone(),
                 });
-                self.history_records = newest_history(std::mem::take(&mut self.history_records));
+                retain_newest_records(&mut self.history_records);
                 self.history_dirty = true;
                 self.history_index = None;
                 self.draft_prompt = None;
@@ -379,13 +362,6 @@ impl App {
     }
 }
 
-fn newest_history(mut records: Vec<HistoryRecord>) -> Vec<HistoryRecord> {
-    if records.len() > MAX_HISTORY_RECORDS {
-        records.drain(..records.len() - MAX_HISTORY_RECORDS);
-    }
-    records
-}
-
 fn grapheme_count(value: &str) -> usize {
     value.graphemes(true).count()
 }
@@ -397,138 +373,10 @@ fn byte_index(value: &str, grapheme_index: usize) -> usize {
         .map_or(value.len(), |(index, _)| index)
 }
 
-fn command_previews(output: &str) -> Vec<String> {
-    let bytes = output.as_bytes();
-    let mut commands = Vec::new();
-    let mut index = 0;
-
-    while index < bytes.len() && commands.len() < MAX_CANDIDATES {
-        if bytes[index] != b'"' {
-            index += 1;
-            continue;
-        }
-        let (key, complete, next) = decode_json_string(bytes, index + 1);
-        if !complete {
-            break;
-        }
-        index = next;
-        if key != "command" {
-            continue;
-        }
-        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-            index += 1;
-        }
-        if bytes.get(index) != Some(&b':') {
-            continue;
-        }
-        index += 1;
-        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-            index += 1;
-        }
-        if bytes.get(index) != Some(&b'"') {
-            continue;
-        }
-        let (command, complete, next) = decode_json_string(bytes, index + 1);
-        if !command.is_empty() {
-            commands.push(
-                command
-                    .chars()
-                    .map(|character| {
-                        if character.is_control() {
-                            ' '
-                        } else {
-                            character
-                        }
-                    })
-                    .collect(),
-            );
-        }
-        index = next;
-        if !complete {
-            break;
-        }
-    }
-    commands
-}
-
-fn decode_json_string(input: &[u8], mut index: usize) -> (String, bool, usize) {
-    let mut decoded = String::new();
-    while index < input.len() {
-        match input[index] {
-            b'"' => return (decoded, true, index + 1),
-            b'\\' => {
-                let Some(escape) = input.get(index + 1).copied() else {
-                    break;
-                };
-                match escape {
-                    b'"' => decoded.push('"'),
-                    b'\\' => decoded.push('\\'),
-                    b'/' => decoded.push('/'),
-                    b'b' => decoded.push('\u{0008}'),
-                    b'f' => decoded.push('\u{000c}'),
-                    b'n' => decoded.push('\n'),
-                    b'r' => decoded.push('\r'),
-                    b't' => decoded.push('\t'),
-                    b'u' => {
-                        let Some(first) = decode_hex_quad(input, index + 2) else {
-                            break;
-                        };
-                        if (0xd800..=0xdbff).contains(&first) {
-                            if input.get(index + 6..index + 8) != Some(b"\\u") {
-                                break;
-                            }
-                            let Some(second) = decode_hex_quad(input, index + 8) else {
-                                break;
-                            };
-                            if !(0xdc00..=0xdfff).contains(&second) {
-                                break;
-                            }
-                            let scalar = 0x1_0000
-                                + ((u32::from(first) - 0xd800) << 10)
-                                + (u32::from(second) - 0xdc00);
-                            let Some(character) = char::from_u32(scalar) else {
-                                break;
-                            };
-                            decoded.push(character);
-                            index += 12;
-                            continue;
-                        }
-                        let Some(character) = char::from_u32(u32::from(first)) else {
-                            break;
-                        };
-                        decoded.push(character);
-                        index += 6;
-                        continue;
-                    }
-                    _ => break,
-                }
-                index += 2;
-            }
-            byte if byte < 0x20 => break,
-            _ => {
-                let Ok(value) = std::str::from_utf8(&input[index..]) else {
-                    break;
-                };
-                let Some(character) = value.chars().next() else {
-                    break;
-                };
-                decoded.push(character);
-                index += character.len_utf8();
-            }
-        }
-    }
-    (decoded, false, input.len())
-}
-
-fn decode_hex_quad(input: &[u8], start: usize) -> Option<u16> {
-    let digits = input.get(start..start + 4)?;
-    let digits = std::str::from_utf8(digits).ok()?;
-    u16::from_str_radix(digits, 16).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::MAX_HISTORY_RECORDS;
 
     fn candidate(risk: RiskLevel) -> Candidate {
         Candidate {
@@ -585,41 +433,17 @@ mod tests {
     }
 
     #[test]
-    fn structured_output_deltas_expose_decoded_command_previews() {
+    fn generation_timeout_is_owned_by_app_state() {
         let mut app = App {
             prompt: "print a greeting".into(),
             ..App::default()
         };
+        app.set_request_timeout(Duration::ZERO);
         app.update(AppEvent::SubmitPrompt);
 
-        app.update(AppEvent::GenerationDelta(
-            r#"{"candidates":[{"command":"printf \"hel"#.into(),
-        ));
-        assert_eq!(app.streamed_commands(), &[r#"printf "hel"#]);
-
-        app.update(AppEvent::GenerationDelta(
-            r#"lo\"\u0020world","explanation":"Prints"},{"command":"echo sec"#.into(),
-        ));
-        assert_eq!(
-            app.streamed_commands(),
-            &[r#"printf "hello" world"#, "echo sec"]
-        );
-    }
-
-    #[test]
-    fn incomplete_json_escape_is_withheld_until_it_can_be_decoded() {
-        let mut app = App {
-            prompt: "print a symbol".into(),
-            ..App::default()
-        };
-        app.update(AppEvent::SubmitPrompt);
-        app.update(AppEvent::GenerationDelta(
-            r#"{"candidates":[{"command":"echo \u26"#.into(),
-        ));
-        assert_eq!(app.streamed_commands(), &["echo "]);
-
-        app.update(AppEvent::GenerationDelta("03\"}".into()));
-        assert_eq!(app.streamed_commands(), &["echo ☃"]);
+        assert!(app.generation_timed_out());
+        app.update(AppEvent::TimedOut);
+        assert!(!app.generation_timed_out());
     }
 
     #[test]

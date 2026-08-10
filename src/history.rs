@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
-use crate::app::Candidate;
+use crate::candidate::Candidate;
 
 const HISTORY_VERSION: u8 = 1;
 const MAX_HISTORY_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -79,16 +79,20 @@ impl HistoryStore {
                 self.path.display()
             );
         }
-        Ok(newest_records(history.records))
+        let mut records = history.records;
+        retain_newest_records(&mut records);
+        Ok(records)
     }
 
     pub fn save(&self, records: &[HistoryRecord]) -> Result<()> {
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create history directory {}", parent.display()))?;
+        let mut records = records.to_vec();
+        retain_newest_records(&mut records);
         let history = HistoryFile {
             version: HISTORY_VERSION,
-            records: newest_records(records.to_vec()),
+            records,
         };
         let encoded = serde_json::to_vec(&history).context("cannot serialize history")?;
         let temporary = temporary_path(&self.path);
@@ -128,11 +132,10 @@ impl HistoryStore {
     }
 }
 
-fn newest_records(mut records: Vec<HistoryRecord>) -> Vec<HistoryRecord> {
+pub(crate) fn retain_newest_records(records: &mut Vec<HistoryRecord>) {
     if records.len() > MAX_HISTORY_RECORDS {
         records.drain(..records.len() - MAX_HISTORY_RECORDS);
     }
-    records
 }
 
 fn temporary_path(path: &Path) -> PathBuf {
@@ -146,7 +149,7 @@ fn temporary_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::RiskLevel;
+    use crate::candidate::RiskLevel;
 
     fn record(index: usize) -> HistoryRecord {
         HistoryRecord {

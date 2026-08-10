@@ -60,10 +60,12 @@ than a multi-crate workspace:
 src/
   main.rs          CLI modes and process contract
   app.rs           state machine and event loop
+  candidate.rs     locally validated candidate and risk types
   ui.rs            Ratatui rendering
   input.rs         key mapping and terminal events
   generation.rs    provider-neutral request/response types
   provider/        initial provider implementation
+  request.rs       background worker, cancellation, and streamed previews
   context.rs       allowlisted local context collection
   validation.rs    shell parse checks
   risk.rs          deterministic local risk classification

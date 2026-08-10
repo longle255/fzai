@@ -4,8 +4,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -13,13 +11,12 @@ use fzai::config::{Config, ConfigOverrides};
 use fzai::context::{CollectedContext, ContextOptions, current_path};
 use fzai::contract::{PROTOCOL_VERSION, ShellAction};
 use fzai::diagnostics;
-use fzai::generation::{GenerationRequest, GenerationResult, TargetShell};
+use fzai::generation::{GenerationRequest, TargetShell};
 use fzai::history::HistoryStore;
 use fzai::input::KeyBindings;
 use fzai::pipeline::prepare_candidates;
-use fzai::provider::{
-    CancellationToken, FixtureProvider, OpenAiProvider, Provider, ProviderError, ProviderEvent,
-};
+use fzai::provider::{FixtureProvider, OpenAiProvider, Provider};
+use fzai::request::{RequestOutcome, RequestWorker};
 use fzai::{app, terminal};
 
 #[derive(Debug, Parser)]
@@ -177,83 +174,28 @@ fn run_context_preview(config: &Config) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-type ProviderResult = Result<GenerationResult, ProviderError>;
-
-enum WorkerEvent {
-    Provider(ProviderEvent),
-    Finished(ProviderResult),
-}
-
-struct ActiveRequest {
-    receiver: Receiver<WorkerEvent>,
-    cancellation: CancellationToken,
-}
-
-fn start_provider_request(
-    provider: &Arc<dyn Provider>,
-    request: GenerationRequest,
-) -> ActiveRequest {
-    let cancellation = CancellationToken::default();
-    let worker_cancellation = cancellation.clone();
-    let provider = Arc::clone(provider);
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let event_sender = sender.clone();
-        let result = provider.generate(&request, &worker_cancellation, &move |event| {
-            let _ = event_sender.send(WorkerEvent::Provider(event));
-        });
-        let _ = sender.send(WorkerEvent::Finished(result));
-    });
-    ActiveRequest {
-        receiver,
-        cancellation,
-    }
-}
-
 fn poll_provider_request(
-    active: &mut Option<ActiveRequest>,
+    active: &mut Option<RequestWorker>,
     app: &mut app::App,
     shell: TargetShell,
 ) -> Option<app::AppEvent> {
-    let mut streamed_delta = String::new();
-    let mut response = None;
-    let mut disconnected = false;
-    if let Some(request) = active.as_ref() {
-        loop {
-            match request.receiver.try_recv() {
-                Ok(WorkerEvent::Provider(ProviderEvent::OutputTextDelta(delta))) => {
-                    streamed_delta.push_str(&delta);
-                }
-                Ok(WorkerEvent::Provider(_)) => {}
-                Ok(WorkerEvent::Finished(result)) => {
-                    response = Some(result);
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
-        }
+    let poll = active.as_mut()?.poll();
+    let Some(outcome) = poll.outcome else {
+        return poll.previews.map(app::AppEvent::GenerationPreview);
+    };
+    if let Some(previews) = poll.previews {
+        app.update(app::AppEvent::GenerationPreview(previews));
     }
-    if let Some(result) = response {
-        if !streamed_delta.is_empty() {
-            app.update(app::AppEvent::GenerationDelta(streamed_delta));
+    *active = None;
+    Some(match outcome {
+        RequestOutcome::Finished(Ok(result)) => {
+            app::AppEvent::GenerationFinished(prepare_candidates(result, shell))
         }
-        *active = None;
-        return Some(match result {
-            Ok(result) => app::AppEvent::GenerationFinished(prepare_candidates(result, shell)),
-            Err(error) => app::AppEvent::GenerationFailed(error.to_string()),
-        });
-    }
-    if disconnected {
-        *active = None;
-        return Some(app::AppEvent::GenerationFailed(
+        RequestOutcome::Finished(Err(error)) => app::AppEvent::GenerationFailed(error.to_string()),
+        RequestOutcome::Disconnected => app::AppEvent::GenerationFailed(
             "provider worker stopped before returning a result".into(),
-        ));
-    }
-    (!streamed_delta.is_empty()).then_some(app::AppEvent::GenerationDelta(streamed_delta))
+        ),
+    })
 }
 
 fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result<ExitCode> {
@@ -286,23 +228,17 @@ fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result
     )?;
     let history_store = HistoryStore::new(HistoryStore::default_path());
     let (mut app, history_available) = app_with_history(&history_store);
-    app.request_timeout = config.timeout;
-    let mut active: Option<ActiveRequest> = None;
+    app.set_request_timeout(config.timeout);
+    let mut active: Option<RequestWorker> = None;
     let bindings = KeyBindings::with_overrides(&config.keys)?;
     let action = terminal::run(&mut app, &bindings, |app| {
         if app.phase != app::Phase::Generating {
-            if let Some(request) = active.take() {
-                request.cancellation.cancel();
-            }
+            active = None;
             return None;
         }
 
-        if let Some(started) = app.request_started
-            && started.elapsed() >= app.request_timeout
-        {
-            if let Some(request) = active.take() {
-                request.cancellation.cancel();
-            }
+        if app.generation_timed_out() {
+            active = None;
             return Some(app::AppEvent::TimedOut);
         }
 
@@ -316,7 +252,7 @@ fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result
             if let Err(error) = request.validate() {
                 return Some(app::AppEvent::GenerationFailed(error.to_string()));
             }
-            active = Some(start_provider_request(&provider, request));
+            active = Some(RequestWorker::start(&provider, request));
         }
 
         poll_provider_request(&mut active, app, shell)

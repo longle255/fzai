@@ -1,4 +1,5 @@
 pub mod app;
+pub mod candidate;
 pub mod config;
 pub mod context;
 pub mod contract;
@@ -8,6 +9,7 @@ pub mod history;
 pub mod input;
 pub mod pipeline;
 pub mod provider;
+pub mod request;
 pub mod risk;
 pub mod terminal;
 pub mod ui;

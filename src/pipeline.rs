@@ -1,4 +1,4 @@
-use crate::app::Candidate;
+use crate::candidate::Candidate;
 use crate::generation::{GenerationResult, TargetShell};
 use crate::{risk, validation};
 
@@ -25,7 +25,7 @@ pub fn prepare_candidates(result: GenerationResult, shell: TargetShell) -> Vec<C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::RiskLevel;
+    use crate::candidate::RiskLevel;
     use crate::generation::{GeneratedCandidate, ModelRiskHint};
 
     #[test]

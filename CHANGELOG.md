@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-08-10
+
+- Move provider requests, cancellation, streamed command previews, and timeout
+  state behind dedicated request and application boundaries.
+- Repaint only changed terminal cells so streaming updates produce less output
+  while preserving cursor placement and inline rendering.
+- Replace the external loading-animation dependency with a compact built-in
+  indicator and separate validated candidate types from application state.
+
 ## 0.2.0 - 2026-08-10
 
 - Save the newest 100 successful requests and generated candidates in a

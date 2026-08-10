@@ -1,5 +1,3 @@
-use agents_are_thinking::effect::Effect;
-use agents_are_thinking::effects::BrailleSpin;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -8,11 +6,60 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Phase, RiskLevel};
+use crate::app::{App, Phase};
+use crate::candidate::RiskLevel;
 use crate::input::{Command, KeyBindings};
 
 const SHORT_MAX_HEIGHT: u16 = 5;
 const LOADING_FRAME_MILLIS: u128 = 100;
+const GENERATION_STATUS_GUTTER: &str = "   ";
+
+struct LoadingIndicator;
+
+impl LoadingIndicator {
+    const WIDTH: usize = 1;
+    const CYCLE_LENGTH: usize = 8;
+    const TRAIL_LENGTH: usize = 3;
+    const PATH: [(usize, usize); Self::CYCLE_LENGTH] = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (0, 3),
+        (1, 3),
+        (1, 2),
+        (1, 1),
+        (1, 0),
+    ];
+
+    fn frame(frame: usize) -> String {
+        let frame = frame % Self::CYCLE_LENGTH;
+        let mut cells = [0_u8; Self::WIDTH];
+        for x in (0..Self::WIDTH * 2).step_by(4) {
+            for trail in 0..Self::TRAIL_LENGTH {
+                let (dx, dy) = Self::PATH[(frame + trail) % Self::PATH.len()];
+                let position = x + dx;
+                let column = position / 2;
+                let dot = position % 2;
+                let bit = match (dot, dy) {
+                    (0, 0) => 0x01,
+                    (0, 1) => 0x02,
+                    (0, 2) => 0x04,
+                    (0, 3) => 0x40,
+                    (1, 0) => 0x08,
+                    (1, 1) => 0x10,
+                    (1, 2) => 0x20,
+                    (1, 3) => 0x80,
+                    _ => unreachable!(),
+                };
+                cells[column] |= bit;
+            }
+        }
+        cells
+            .into_iter()
+            .map(|cell| char::from_u32(0x2800 + u32::from(cell)).unwrap_or('\u{2800}'))
+            .collect()
+    }
+}
 
 pub fn render(frame: &mut Frame<'_>, app: &App) {
     render_with_bindings(frame, app, &KeyBindings::default());
@@ -209,6 +256,7 @@ fn render_status(frame: &mut Frame<'_>, app: &App, bindings: &KeyBindings, area:
                             format!("Draft {}  ", index + 1)
                         };
                         Line::from(vec![
+                            Span::raw(GENERATION_STATUS_GUTTER),
                             Span::styled(label, Style::default().fg(Color::DarkGray)),
                             Span::styled(command.clone(), Style::default().fg(Color::Cyan)),
                         ])
@@ -236,12 +284,17 @@ fn render_status(frame: &mut Frame<'_>, app: &App, bindings: &KeyBindings, area:
         ],
         _ => vec![Line::from("")],
     };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap {
+            trim: app.phase != Phase::Generating,
+        }),
+        area,
+    );
 }
 
 fn loading_indicator(app: &App) -> String {
-    let frame = app.request_started.map_or(0, |started| {
-        usize::try_from(started.elapsed().as_millis() / LOADING_FRAME_MILLIS).unwrap_or(usize::MAX)
+    let frame = app.generation_elapsed().map_or(0, |elapsed| {
+        usize::try_from(elapsed.as_millis() / LOADING_FRAME_MILLIS).unwrap_or(usize::MAX)
     });
     loading_indicator_frame(frame)
 }
@@ -267,9 +320,7 @@ fn prompt_help(app: &App, bindings: &KeyBindings, width: u16) -> Line<'static> {
 }
 
 fn loading_indicator_frame(frame: usize) -> String {
-    let mut effect = BrailleSpin::new();
-    let frame = frame % BrailleSpin::cycle_length();
-    (0..=frame).fold(String::new(), |_, _| effect.step())
+    LoadingIndicator::frame(frame)
 }
 
 fn render_result_help(frame: &mut Frame<'_>, app: &App, bindings: &KeyBindings, area: Rect) {
@@ -636,7 +687,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
-    use crate::app::Candidate;
+    use crate::candidate::Candidate;
     use crate::history::HistoryRecord;
 
     fn populated_app(width: u16, height: u16) -> App {
@@ -709,19 +760,18 @@ mod tests {
         app.prompt = "print the current directory".into();
         app.cursor = app.prompt.chars().count();
         app.update(crate::app::AppEvent::SubmitPrompt);
-        app.update(crate::app::AppEvent::GenerationDelta(
-            r#"{"candidates":[{"command":"pwd"#.into(),
-        ));
+        app.update(crate::app::AppEvent::GenerationPreview(vec!["pwd".into()]));
 
         let output = draw(&app, 72, 9);
 
         assert!(output.contains("Draft  pwd"));
+        assert!(output.lines().any(|line| line.starts_with("   Draft  pwd")));
         assert!(output.contains("> print the current directory"));
     }
 
     #[test]
     fn loading_indicator_animates_without_changing_width() {
-        let frames = (0..BrailleSpin::cycle_length())
+        let frames = (0..LoadingIndicator::CYCLE_LENGTH)
             .map(loading_indicator_frame)
             .collect::<Vec<_>>();
 
@@ -731,6 +781,7 @@ mod tests {
                 .iter()
                 .all(|frame| frame.width() == frames[0].width())
         );
+        assert_eq!(frames[0].width(), 1);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::app::RiskLevel;
+use crate::candidate::RiskLevel;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiskAssessment {

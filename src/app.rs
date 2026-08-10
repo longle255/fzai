@@ -21,8 +21,17 @@ pub enum Phase {
 pub enum AppEvent {
     Insert(char),
     Backspace,
+    DeleteForward,
+    DeleteWordBackward,
+    DeleteWordForward,
+    DeleteToStart,
+    DeleteToEnd,
     MoveCursorLeft,
     MoveCursorRight,
+    MoveCursorStart,
+    MoveCursorEnd,
+    MoveCursorWordLeft,
+    MoveCursorWordRight,
     SubmitPrompt,
     GenerationPreview(Vec<String>),
     GenerationFinished(Vec<Candidate>),
@@ -148,32 +157,10 @@ impl App {
         if self.update_generation_event(&event) || self.update_history_event(&event) {
             return None;
         }
+        if self.update_edit_event(&event) {
+            return None;
+        }
         match event {
-            AppEvent::Insert(character)
-                if !matches!(self.phase, Phase::ConfirmRisk | Phase::ConfirmDelete) =>
-            {
-                self.begin_editing();
-                let byte = byte_index(&self.prompt, self.cursor);
-                self.prompt.insert(byte, character);
-                self.cursor += 1;
-                self.phase = Phase::Prompt;
-                self.error = None;
-            }
-            AppEvent::Backspace
-                if self.cursor > 0
-                    && !matches!(self.phase, Phase::ConfirmRisk | Phase::ConfirmDelete) =>
-            {
-                self.begin_editing();
-                let start = byte_index(&self.prompt, self.cursor - 1);
-                let end = byte_index(&self.prompt, self.cursor);
-                self.prompt.replace_range(start..end, "");
-                self.cursor -= 1;
-                self.phase = Phase::Prompt;
-            }
-            AppEvent::MoveCursorLeft => self.cursor = self.cursor.saturating_sub(1),
-            AppEvent::MoveCursorRight => {
-                self.cursor = (self.cursor + 1).min(grapheme_count(&self.prompt));
-            }
             AppEvent::SubmitPrompt if !self.prompt.trim().is_empty() => {
                 self.phase = Phase::Generating;
                 self.error = None;
@@ -238,6 +225,81 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn update_edit_event(&mut self, event: &AppEvent) -> bool {
+        if matches!(self.phase, Phase::ConfirmRisk | Phase::ConfirmDelete) {
+            return false;
+        }
+        match event {
+            AppEvent::Insert(character) => {
+                self.begin_editing();
+                let byte = byte_index(&self.prompt, self.cursor);
+                self.prompt.insert(byte, *character);
+                self.cursor += 1;
+                self.phase = Phase::Prompt;
+                self.error = None;
+            }
+            AppEvent::Backspace if self.cursor > 0 => {
+                self.begin_editing();
+                let start = byte_index(&self.prompt, self.cursor - 1);
+                let end = byte_index(&self.prompt, self.cursor);
+                self.prompt.replace_range(start..end, "");
+                self.cursor -= 1;
+                self.phase = Phase::Prompt;
+            }
+            AppEvent::DeleteForward if self.cursor < grapheme_count(&self.prompt) => {
+                self.begin_editing();
+                let start = byte_index(&self.prompt, self.cursor);
+                let end = byte_index(&self.prompt, self.cursor + 1);
+                self.prompt.replace_range(start..end, "");
+                self.phase = Phase::Prompt;
+            }
+            AppEvent::DeleteWordBackward if self.cursor > 0 => {
+                self.begin_editing();
+                let new_cursor = previous_word_boundary(&self.prompt, self.cursor);
+                let start = byte_index(&self.prompt, new_cursor);
+                let end = byte_index(&self.prompt, self.cursor);
+                self.prompt.replace_range(start..end, "");
+                self.cursor = new_cursor;
+                self.phase = Phase::Prompt;
+            }
+            AppEvent::DeleteWordForward if self.cursor < grapheme_count(&self.prompt) => {
+                self.begin_editing();
+                let new_cursor = next_word_boundary(&self.prompt, self.cursor);
+                let start = byte_index(&self.prompt, self.cursor);
+                let end = byte_index(&self.prompt, new_cursor);
+                self.prompt.replace_range(start..end, "");
+                self.phase = Phase::Prompt;
+            }
+            AppEvent::DeleteToStart if self.cursor > 0 => {
+                self.begin_editing();
+                let end = byte_index(&self.prompt, self.cursor);
+                self.prompt.replace_range(..end, "");
+                self.cursor = 0;
+                self.phase = Phase::Prompt;
+            }
+            AppEvent::DeleteToEnd if self.cursor < grapheme_count(&self.prompt) => {
+                self.begin_editing();
+                let start = byte_index(&self.prompt, self.cursor);
+                self.prompt.replace_range(start.., "");
+                self.phase = Phase::Prompt;
+            }
+            AppEvent::MoveCursorLeft => self.cursor = self.cursor.saturating_sub(1),
+            AppEvent::MoveCursorRight => {
+                self.cursor = (self.cursor + 1).min(grapheme_count(&self.prompt));
+            }
+            AppEvent::MoveCursorStart => self.cursor = 0,
+            AppEvent::MoveCursorEnd => self.cursor = grapheme_count(&self.prompt),
+            AppEvent::MoveCursorWordLeft => {
+                self.cursor = previous_word_boundary(&self.prompt, self.cursor);
+            }
+            AppEvent::MoveCursorWordRight => {
+                self.cursor = next_word_boundary(&self.prompt, self.cursor);
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn update_generation_event(&mut self, event: &AppEvent) -> bool {
@@ -373,6 +435,30 @@ fn byte_index(value: &str, grapheme_index: usize) -> usize {
         .map_or(value.len(), |(index, _)| index)
 }
 
+fn previous_word_boundary(value: &str, cursor: usize) -> usize {
+    let graphemes = value.graphemes(true).collect::<Vec<_>>();
+    let mut index = cursor.min(graphemes.len());
+    while index > 0 && graphemes[index - 1].chars().all(char::is_whitespace) {
+        index -= 1;
+    }
+    while index > 0 && !graphemes[index - 1].chars().all(char::is_whitespace) {
+        index -= 1;
+    }
+    index
+}
+
+fn next_word_boundary(value: &str, cursor: usize) -> usize {
+    let graphemes = value.graphemes(true).collect::<Vec<_>>();
+    let mut index = cursor.min(graphemes.len());
+    while index < graphemes.len() && graphemes[index].chars().all(char::is_whitespace) {
+        index += 1;
+    }
+    while index < graphemes.len() && !graphemes[index].chars().all(char::is_whitespace) {
+        index += 1;
+    }
+    index
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +494,26 @@ mod tests {
         app.update(AppEvent::Backspace);
         assert_eq!(app.prompt, "界");
         assert_eq!(app.cursor, 0);
+    }
+
+    #[test]
+    fn prompt_supports_line_and_word_navigation_and_deletion() {
+        let mut app = App::default();
+        app.prompt = "alpha beta".into();
+        app.cursor = grapheme_count(&app.prompt);
+
+        app.update(AppEvent::MoveCursorWordLeft);
+        assert_eq!(app.cursor, 6);
+        app.update(AppEvent::DeleteWordBackward);
+        assert_eq!(app.prompt, "beta");
+        assert_eq!(app.cursor, 0);
+
+        app.update(AppEvent::Insert('X'));
+        app.update(AppEvent::MoveCursorEnd);
+        assert_eq!(app.prompt, "Xbeta");
+        app.update(AppEvent::MoveCursorStart);
+        app.update(AppEvent::DeleteForward);
+        assert_eq!(app.prompt, "beta");
     }
 
     #[test]

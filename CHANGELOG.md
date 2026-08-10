@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.1 - 2026-08-10
+
+- Support terminal-style prompt editing with Home/End, Ctrl+A/Ctrl+E,
+  Alt/Option/Ctrl word navigation, word deletion, Delete, and modified Enter.
+
 ## 0.3.0 - 2026-08-10
 
 - Move provider requests, cancellation, streamed command previews, and timeout

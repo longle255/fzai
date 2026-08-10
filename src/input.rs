@@ -51,12 +51,20 @@ impl FromStr for KeyChord {
     fn from_str(value: &str) -> Result<Self> {
         let normalized = value.trim().to_ascii_lowercase();
         let parts = normalized.split('+').collect::<Vec<_>>();
-        let (modifiers, key) = match parts.as_slice() {
-            [key] => (KeyModifiers::NONE, *key),
-            ["ctrl", key] => (KeyModifiers::CONTROL, *key),
-            ["alt", key] => (KeyModifiers::ALT, *key),
-            _ => bail!("invalid key chord {value:?}"),
+        let Some(key) = parts.last().copied() else {
+            bail!("invalid key chord {value:?}");
         };
+        let mut modifiers = KeyModifiers::NONE;
+        for modifier in &parts[..parts.len().saturating_sub(1)] {
+            let flag = match *modifier {
+                "ctrl" | "control" => KeyModifiers::CONTROL,
+                "alt" | "option" => KeyModifiers::ALT,
+                "shift" => KeyModifiers::SHIFT,
+                "super" | "cmd" | "command" | "meta" => KeyModifiers::SUPER,
+                _ => bail!("invalid key chord {value:?}"),
+            };
+            modifiers.insert(flag);
+        }
         let code = match key {
             "enter" => KeyCode::Enter,
             "tab" => KeyCode::Tab,
@@ -65,7 +73,10 @@ impl FromStr for KeyChord {
             "down" => KeyCode::Down,
             "left" => KeyCode::Left,
             "right" => KeyCode::Right,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
             "backspace" => KeyCode::Backspace,
+            "delete" | "del" => KeyCode::Delete,
             key if key.chars().count() == 1 => KeyCode::Char(key.chars().next().unwrap()),
             _ => bail!("unknown key {key:?}"),
         };
@@ -165,6 +176,58 @@ impl KeyBindings {
         Ok(())
     }
 
+    fn editing_event(key: KeyEvent, phase: Phase) -> Option<AppEvent> {
+        if !matches!(
+            phase,
+            Phase::Prompt | Phase::Error | Phase::Results | Phase::History
+        ) {
+            return None;
+        }
+        let word_modifiers = KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER;
+        match key.code {
+            KeyCode::Home => Some(AppEvent::MoveCursorStart),
+            KeyCode::End => Some(AppEvent::MoveCursorEnd),
+            KeyCode::Left if key.modifiers.intersects(word_modifiers) => {
+                Some(AppEvent::MoveCursorWordLeft)
+            }
+            KeyCode::Right if key.modifiers.intersects(word_modifiers) => {
+                Some(AppEvent::MoveCursorWordRight)
+            }
+            KeyCode::Left if phase != Phase::History => Some(AppEvent::MoveCursorLeft),
+            KeyCode::Right if phase != Phase::History => Some(AppEvent::MoveCursorRight),
+            KeyCode::Backspace if key.modifiers.intersects(word_modifiers) => {
+                Some(AppEvent::DeleteWordBackward)
+            }
+            KeyCode::Backspace => Some(AppEvent::Backspace),
+            KeyCode::Delete if key.modifiers.intersects(word_modifiers) => {
+                Some(AppEvent::DeleteWordForward)
+            }
+            KeyCode::Delete => Some(AppEvent::DeleteForward),
+            KeyCode::Char('b' | 'B') if key.modifiers.contains(KeyModifiers::ALT) => {
+                Some(AppEvent::MoveCursorWordLeft)
+            }
+            KeyCode::Char('f' | 'F') if key.modifiers.contains(KeyModifiers::ALT) => {
+                Some(AppEvent::MoveCursorWordRight)
+            }
+            KeyCode::Char('a' | 'A') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Some(AppEvent::MoveCursorStart)
+            }
+            KeyCode::Char('e' | 'E') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Some(AppEvent::MoveCursorEnd)
+            }
+            KeyCode::Char('w' | 'W') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Some(AppEvent::DeleteWordBackward)
+            }
+            KeyCode::Char('u' | 'U') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Some(AppEvent::DeleteToStart)
+            }
+            KeyCode::Char('k' | 'K') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Some(AppEvent::DeleteToEnd)
+            }
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn event(&self, key: KeyEvent, phase: Phase) -> Option<AppEvent> {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
@@ -204,6 +267,9 @@ impl KeyBindings {
                 _ => None,
             };
         }
+        if let Some(event) = Self::editing_event(key, phase) {
+            return Some(event);
+        }
         match key.code {
             KeyCode::Char('y' | 'Y') if phase == Phase::ConfirmDelete => {
                 Some(AppEvent::ConfirmDeleteHistory)
@@ -215,10 +281,16 @@ impl KeyBindings {
                 Some(AppEvent::Insert(character))
             }
             KeyCode::Backspace => Some(AppEvent::Backspace),
+            KeyCode::Delete => Some(AppEvent::DeleteForward),
             KeyCode::Left if phase == Phase::History => Some(AppEvent::SelectPrevious),
             KeyCode::Right if phase == Phase::History => Some(AppEvent::SelectNext),
-            KeyCode::Left => Some(AppEvent::MoveCursorLeft),
-            KeyCode::Right => Some(AppEvent::MoveCursorRight),
+            KeyCode::Enter if matches!(phase, Phase::Prompt | Phase::Error) => {
+                Some(AppEvent::SubmitPrompt)
+            }
+            KeyCode::Enter if matches!(phase, Phase::Results | Phase::History) => {
+                Some(AppEvent::RequestInsert)
+            }
+            KeyCode::Enter if phase == Phase::ConfirmRisk => Some(AppEvent::ConfirmExecute),
             _ => None,
         }
     }
@@ -233,16 +305,30 @@ fn chord_label(chord: KeyChord) -> String {
         KeyCode::Down => "Down".into(),
         KeyCode::Left => "Left".into(),
         KeyCode::Right => "Right".into(),
+        KeyCode::Home => "Home".into(),
+        KeyCode::End => "End".into(),
         KeyCode::Backspace => "Backspace".into(),
+        KeyCode::Delete => "Delete".into(),
         KeyCode::Char(character) => character.to_ascii_uppercase().to_string(),
         _ => return "Key".into(),
     };
-    if chord.modifiers == KeyModifiers::CONTROL {
-        format!("Ctrl+{key}")
-    } else if chord.modifiers == KeyModifiers::ALT {
-        format!("Alt+{key}")
-    } else {
+    let mut prefix = Vec::new();
+    if chord.modifiers.contains(KeyModifiers::CONTROL) {
+        prefix.push("Ctrl");
+    }
+    if chord.modifiers.contains(KeyModifiers::ALT) {
+        prefix.push("Alt");
+    }
+    if chord.modifiers.contains(KeyModifiers::SHIFT) {
+        prefix.push("Shift");
+    }
+    if chord.modifiers.contains(KeyModifiers::SUPER) {
+        prefix.push("Cmd");
+    }
+    if prefix.is_empty() {
         key
+    } else {
+        format!("{}+{key}", prefix.join("+"))
     }
 }
 
@@ -291,6 +377,71 @@ mod tests {
         assert_eq!(
             bindings.event(key, Phase::Results),
             Some(AppEvent::RequestInsert)
+        );
+        for modifiers in [
+            KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+        ] {
+            let modified = KeyEvent::new(KeyCode::Enter, modifiers);
+            assert_eq!(
+                bindings.event(modified, Phase::Prompt),
+                Some(AppEvent::SubmitPrompt)
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_editing_uses_terminal_word_and_line_shortcuts() {
+        let bindings = KeyBindings::default();
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+                Phase::Prompt
+            ),
+            Some(AppEvent::MoveCursorStart)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Left, KeyModifiers::ALT),
+                Phase::Prompt
+            ),
+            Some(AppEvent::MoveCursorWordLeft)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL),
+                Phase::Prompt
+            ),
+            Some(AppEvent::MoveCursorWordRight)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT),
+                Phase::Prompt
+            ),
+            Some(AppEvent::DeleteWordBackward)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+                Phase::Prompt
+            ),
+            Some(AppEvent::MoveCursorStart)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+                Phase::Prompt
+            ),
+            Some(AppEvent::MoveCursorWordLeft)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT),
+                Phase::Prompt
+            ),
+            Some(AppEvent::DeleteWordForward)
         );
     }
 

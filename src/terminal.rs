@@ -364,7 +364,9 @@ impl TtyInput {
 
     fn decode(&self, first: u8) -> io::Result<KeyEvent> {
         match first {
-            b'\r' | b'\n' => Ok(key(KeyCode::Enter, KeyModifiers::NONE)),
+            b'\r' => Ok(key(KeyCode::Enter, KeyModifiers::NONE)),
+            // Raw terminals commonly report Ctrl+Enter as LF while Enter is CR.
+            b'\n' => Ok(key(KeyCode::Enter, KeyModifiers::CONTROL)),
             b'\t' => Ok(key(KeyCode::Tab, KeyModifiers::NONE)),
             0x7f | 0x08 => Ok(key(KeyCode::Backspace, KeyModifiers::NONE)),
             0x1b => self.decode_escape(),
@@ -378,29 +380,40 @@ impl TtyInput {
     }
 
     fn decode_escape(&self) -> io::Result<KeyEvent> {
-        let second = match self.bytes.recv_timeout(Duration::from_millis(20)) {
-            Ok(result) => result?,
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                return Ok(key(KeyCode::Esc, KeyModifiers::NONE));
-            }
+        let Some(second) = self.read_escape_byte()? else {
+            return Ok(key(KeyCode::Esc, KeyModifiers::NONE));
         };
-        if matches!(second, b'[' | b'O') {
-            let third = self
-                .bytes
-                .recv_timeout(Duration::from_millis(20))
-                .map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "incomplete escape key")
-                })??;
-            let code = match third {
-                b'A' => KeyCode::Up,
-                b'B' => KeyCode::Down,
-                b'C' => KeyCode::Right,
-                b'D' => KeyCode::Left,
-                _ => KeyCode::Null,
-            };
-            return Ok(key(code, KeyModifiers::NONE));
+        match second {
+            b'[' => self.decode_csi(),
+            b'O' => {
+                let Some(final_byte) = self.read_escape_byte()? else {
+                    return Ok(key(KeyCode::Esc, KeyModifiers::NONE));
+                };
+                Ok(key(ss3_code(final_byte), KeyModifiers::NONE))
+            }
+            _ => Ok(key(alt_code(second), KeyModifiers::ALT)),
         }
-        Ok(key(KeyCode::Char(char::from(second)), KeyModifiers::ALT))
+    }
+
+    fn read_escape_byte(&self) -> io::Result<Option<u8>> {
+        match self.bytes.recv_timeout(Duration::from_millis(20)) {
+            Ok(result) => result.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+        }
+    }
+
+    fn decode_csi(&self) -> io::Result<KeyEvent> {
+        let mut sequence = Vec::with_capacity(8);
+        for _ in 0..32 {
+            let Some(byte) = self.read_escape_byte()? else {
+                return Ok(key(KeyCode::Esc, KeyModifiers::NONE));
+            };
+            sequence.push(byte);
+            if (0x40..=0x7e).contains(&byte) {
+                return Ok(decode_csi_sequence(&sequence));
+            }
+        }
+        Ok(key(KeyCode::Null, KeyModifiers::NONE))
     }
 
     fn decode_unicode(&self, first: u8) -> io::Result<KeyEvent> {
@@ -431,6 +444,85 @@ impl TtyInput {
             .next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty UTF-8 input"))?;
         Ok(key(KeyCode::Char(character), KeyModifiers::NONE))
+    }
+}
+
+fn modifier_from_csi(value: Option<u16>) -> KeyModifiers {
+    let Some(value) = value else {
+        return KeyModifiers::NONE;
+    };
+    let bits = value.saturating_sub(1);
+    let mut modifiers = KeyModifiers::NONE;
+    if bits & 1 != 0 {
+        modifiers.insert(KeyModifiers::SHIFT);
+    }
+    if bits & 2 != 0 {
+        modifiers.insert(KeyModifiers::ALT);
+    }
+    if bits & 4 != 0 {
+        modifiers.insert(KeyModifiers::CONTROL);
+    }
+    if bits & 8 != 0 {
+        modifiers.insert(KeyModifiers::SUPER);
+    }
+    modifiers
+}
+
+fn decode_csi_sequence(sequence: &[u8]) -> KeyEvent {
+    let Some((&final_byte, body)) = sequence.split_last() else {
+        return key(KeyCode::Null, KeyModifiers::NONE);
+    };
+    let text = String::from_utf8_lossy(body);
+    let values = text
+        .split(';')
+        .filter_map(|value| value.parse::<u16>().ok())
+        .collect::<Vec<_>>();
+    let modifier = modifier_from_csi(values.get(1).copied());
+    let code = match final_byte {
+        b'A' => KeyCode::Up,
+        b'B' => KeyCode::Down,
+        b'C' => KeyCode::Right,
+        b'D' => KeyCode::Left,
+        b'H' => KeyCode::Home,
+        b'F' => KeyCode::End,
+        b'Z' => KeyCode::Tab,
+        b'~' => match values.first().copied() {
+            Some(1 | 7) => KeyCode::Home,
+            Some(3) => KeyCode::Delete,
+            Some(4 | 8) => KeyCode::End,
+            Some(13) if values.get(1).is_some() => KeyCode::Enter,
+            Some(27) if values.get(2) == Some(&13) => KeyCode::Enter,
+            _ => KeyCode::Null,
+        },
+        b'u' if values.first() == Some(&13) => KeyCode::Enter,
+        _ => KeyCode::Null,
+    };
+    let modifier = if final_byte == b'Z' {
+        KeyModifiers::SHIFT
+    } else {
+        modifier
+    };
+    key(code, modifier)
+}
+
+fn ss3_code(byte: u8) -> KeyCode {
+    match byte {
+        b'A' => KeyCode::Up,
+        b'B' => KeyCode::Down,
+        b'C' => KeyCode::Right,
+        b'D' => KeyCode::Left,
+        b'H' => KeyCode::Home,
+        b'F' => KeyCode::End,
+        _ => KeyCode::Null,
+    }
+}
+
+fn alt_code(byte: u8) -> KeyCode {
+    match byte {
+        b'\r' | b'\n' => KeyCode::Enter,
+        0x7f | 0x08 => KeyCode::Backspace,
+        0x01..=0x1a => KeyCode::Char(char::from(b'a' + byte - 1)),
+        _ => KeyCode::Char(char::from(byte)),
     }
 }
 
@@ -474,5 +566,47 @@ mod tests {
         output.clear();
         present_buffer(&mut output, &buffer, Some(&previous)).unwrap();
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn decodes_modified_csi_navigation_and_enter() {
+        assert_eq!(
+            decode_csi_sequence(b"1;5D"),
+            key(KeyCode::Left, KeyModifiers::CONTROL)
+        );
+        assert_eq!(
+            decode_csi_sequence(b"1;3C"),
+            key(KeyCode::Right, KeyModifiers::ALT)
+        );
+        assert_eq!(
+            decode_csi_sequence(b"H"),
+            key(KeyCode::Home, KeyModifiers::NONE)
+        );
+        assert_eq!(
+            decode_csi_sequence(b"1;2F"),
+            key(KeyCode::End, KeyModifiers::SHIFT)
+        );
+        assert_eq!(
+            decode_csi_sequence(b"3~"),
+            key(KeyCode::Delete, KeyModifiers::NONE)
+        );
+        assert_eq!(
+            decode_csi_sequence(b"13;2u"),
+            key(KeyCode::Enter, KeyModifiers::SHIFT)
+        );
+        assert_eq!(
+            decode_csi_sequence(b"27;5;13~"),
+            key(KeyCode::Enter, KeyModifiers::CONTROL)
+        );
+    }
+
+    #[test]
+    fn decodes_lf_as_control_enter() {
+        let (_sender, receiver) = mpsc::sync_channel(1);
+        let input = TtyInput { bytes: receiver };
+        assert_eq!(
+            input.decode(b'\n').unwrap(),
+            key(KeyCode::Enter, KeyModifiers::CONTROL)
+        );
     }
 }

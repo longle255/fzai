@@ -62,10 +62,17 @@ validation finish.
 | `Tab` | No action | Edit the request | Edit the saved request |
 | `Up` / `Down` | Open saved history | Select an alternative | Browse older / newer records |
 | `Left` / `Right` | Move the prompt cursor | Move the prompt cursor | Select a saved alternative |
+| `Home` / `End`, `Ctrl+A` / `Ctrl+E` | Move to the start / end | Move to the start / end | Move to the start / end |
+| `Alt` / `Option` / `Ctrl` + `Left` / `Right` | Move by word | Move by word | Move by word |
 | `Ctrl+D` | No action | No action | Ask to delete the record; confirm with `Y` |
 | `Ctrl+Y` | No action | Run or confirm a risky command | Run or confirm a risky command |
 | `Esc` / `Ctrl+C` | Close | Close or leave risk confirmation | Close or keep a record during deletion |
 | `Backspace` | Delete a prompt character | Return to prompt editing | Edit the saved request |
+| `Delete`, `Ctrl+W`, `Alt` / `Option` + `Backspace` | Delete ahead / delete a word | Return to prompt editing | Edit the saved request |
+| `Ctrl` / `Alt` / `Option` + `Delete` | Delete the next word | Return to prompt editing | Edit the saved request |
+
+Modified Enter sequences (`Shift+Enter`, `Ctrl+Enter`, and `Option+Enter`) use
+the same action as `Enter` when the terminal reports the modifier.
 
 The zsh integration executes an approved command immediately. Bash's `bind -x`
 cannot portably accept the line, so `Ctrl+Y` inserts the command and asks for a

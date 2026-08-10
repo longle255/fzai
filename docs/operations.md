@@ -1,7 +1,8 @@
 # Operations and privacy
 
-fzai is local-first. It does not run a daemon, collect telemetry, read command
-history, inspect file contents, or transmit environment values by default.
+fzai is local-first. It does not run a daemon, collect telemetry, read shell
+command history, inspect file contents, or transmit environment values by
+default.
 
 The default provider is the OpenAI Responses API. Set `OPENAI_API_KEY` in the
 interactive shell; the key is never included in request previews, diagnostics,
@@ -23,5 +24,8 @@ PATH. It never executes the generated command. Syntax-valid is not equivalent to
 correct, harmless, or safe; local risk classification and explicit review remain
 required.
 
-The application logs no prompt or provider payload at normal verbosity. Crash
-hooks restore raw mode and cursor visibility before printing the panic.
+The application logs no prompt or provider payload at normal verbosity.
+Successful fzai requests and generated responses are intentionally stored in a
+local, user-only `history.json` file, capped at 100 records. This saved history
+is used only for local browsing and is not added to provider context. Crash hooks
+restore raw mode and cursor visibility before printing the panic.

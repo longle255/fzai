@@ -6,9 +6,15 @@ that base URL. Requests use `store: false` and strict Structured Outputs through
 `text.format`. The schema accepts one to four candidates and applies byte, item,
 assumption, and control-character limits again after decoding.
 
+Requests set `stream: true` and consume Responses API server-sent events.
+`response.output_text.delta` text is decoded incrementally so the picker can
+show command drafts while generation is still in progress. Drafts are display
+only: they cannot be selected, inserted, or executed. The completed output must
+still pass local schema validation, target-shell parse-only validation, and
+deterministic risk rules before it becomes actionable.
+
 Requests carry a shell-specific system instruction that treats prompts and
-filenames as untrusted data. Provider output then passes through local schema
-validation, target-shell parse-only validation, and deterministic risk rules.
+filenames as untrusted data.
 
 Authentication, rate-limit, timeout, offline, malformed-output, and general API
 errors have distinct user-facing messages. Contract tests use a sanitized local
@@ -18,12 +24,7 @@ HTTP fixture. Run the opt-in billable smoke test with:
 cargo test live_smoke_test -- --ignored --exact
 ```
 
-## Streaming decision
-
-V1 does not stream. Strict JSON candidates are useful only after a complete
-schema-valid object is available, while incremental JSON parsing adds partial
-state, cancellation, and malformed-fragment complexity without improving the
-first reviewable result. Local fixture measurement shows rendering and
-validation are below the interaction budget; provider network time dominates.
-Streaming can be reconsidered only if beta measurements show a meaningful
-reduction in time to first reviewable candidate, not merely time to first byte.
+The stream parser requires an explicit `response.completed` event, bounds both
+individual event and aggregate output size, and maps failed, incomplete, and
+error events to provider failures. JSON escapes split across deltas are withheld
+from the draft until they can be decoded safely.

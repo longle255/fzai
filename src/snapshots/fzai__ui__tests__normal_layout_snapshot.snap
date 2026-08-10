@@ -6,8 +6,8 @@ Request  find files modified today
 > find . -type f -mtime -1 -print
 Finds regular files changed in the last 24 hours.
 
-valid syntax  |  low risk
-Note  GNU or BSD find is available
+Syntax valid  |  Risk low
+Assumes  GNU or BSD find is available
 
 ──────────────────────────────────────────────────────────────────────────────────────────
-Esc cancel   Enter use command   Tab refine request   Up/Down alternatives
+Enter insert   Ctrl+Y run   Tab edit   Up/Down options   Esc close

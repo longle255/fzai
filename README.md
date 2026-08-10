@@ -48,17 +48,24 @@ source shell/fzai.zsh # or shell/fzai.bash
 ## Use
 
 The default shell binding is `Ctrl+X Ctrl+G`. Press it, enter a request, and
-review the generated commands and safety notes.
+review the generated commands and safety notes. Command drafts appear as the
+provider streams them; they become usable only after generation and local
+validation finish.
 
-| Key | Prompt view | Results and confirmation |
-| --- | --- | --- |
-| `Enter` | Generate commands | Insert the selected command at the shell prompt |
-| `Tab` | No action | Return to the prompt to refine it |
-| `Up` / `Down` | No action | Select the previous / next candidate |
-| `Ctrl+Y` | No action | Execute, or confirm execution of a risky command |
-| `Esc` / `Ctrl+C` | Cancel | Cancel; a risk confirmation returns to results |
-| `Left` / `Right` | Move the prompt cursor | Move the prompt cursor |
-| `Backspace` | Delete a prompt character | Delete a prompt character and return to prompt editing |
+### Demo
+
+![fzai demo](demo.gif)
+
+| Key | Prompt view | Current results | Saved history |
+| --- | --- | --- | --- |
+| `Enter` | Generate commands | Insert the selected command | Insert the saved command |
+| `Tab` | No action | Edit the request | Edit the saved request |
+| `Up` / `Down` | Open saved history | Select an alternative | Browse older / newer records |
+| `Left` / `Right` | Move the prompt cursor | Move the prompt cursor | Select a saved alternative |
+| `Ctrl+D` | No action | No action | Ask to delete the record; confirm with `Y` |
+| `Ctrl+Y` | No action | Run or confirm a risky command | Run or confirm a risky command |
+| `Esc` / `Ctrl+C` | Close | Close or leave risk confirmation | Close or keep a record during deletion |
+| `Backspace` | Delete a prompt character | Return to prompt editing | Edit the saved request |
 
 The zsh integration executes an approved command immediately. Bash's `bind -x`
 cannot portably accept the line, so `Ctrl+Y` inserts the command and asks for a
@@ -70,6 +77,22 @@ network request:
 ```sh
 FZAI_PROVIDER=fixture fzai --shell zsh
 ```
+
+### History
+
+Successful requests and their generated candidates are stored locally across
+picker invocations. From the prompt, press `Up` to open the newest record, then
+use `Up` / `Down` to browse. Moving down past the newest record restores the
+unfinished prompt. Press `Ctrl+D` while viewing a record, then `Y`, to delete it;
+`N` or `Esc` keeps it.
+
+fzai keeps the newest 100 records in a user-only `history.json` file:
+
+- macOS: `~/Library/Application Support/dev.fzai.fzai/history.json`
+- Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/fzai/history.json`
+
+The file contains request text and generated commands, explanations, safety
+notes, and validation results. It is not transmitted as generation context.
 
 ## CLI reference
 
@@ -184,6 +207,7 @@ The `[keys]` table maps a command name to a chord. Supported command names are:
 | `next` | | `down` |
 | `refine` | `refine_prompt` | `tab` |
 | `preview` | `toggle_preview` | None; compatibility alias for refine |
+| `delete_history` | | `ctrl+d` |
 
 Hyphens and underscores are interchangeable in command names. A chord may be
 a single character, a named key (`enter`, `tab`, `esc`, `escape`, `up`, `down`,
@@ -231,7 +255,7 @@ These variables configure `install.sh`:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `FZAI_VERSION` | `v0.1.2` | Release tag and archive version to install. |
+| `FZAI_VERSION` | `v0.2.0` | Release tag and archive version to install. |
 | `FZAI_PREFIX` | `$HOME/.local` | Installation prefix. The binary goes to `<prefix>/bin` and integrations to `<prefix>/share/fzai`. |
 | `FZAI_REPOSITORY` | `longle255/fzai` | GitHub `owner/repository` used to download release assets. |
 

@@ -129,10 +129,12 @@ and Structured Outputs contract.
 
 Official reference: [Structured model outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
 
-The provider interface supports cancellation, request timeouts, and latency
-events. Avoid a resident daemon for v1. Network latency dominates the request,
-and a daemon adds lifecycle, IPC, upgrade, and credential complexity. Reconsider
-it only if measurements show startup or connection reuse is a real bottleneck.
+The provider interface supports cancellation, request timeouts, latency events,
+and output-text deltas. Streaming deltas may update a display-only draft, but
+only a complete validated response can enter the result list. Avoid a resident
+daemon for v1. Network latency dominates the request, and a daemon adds
+lifecycle, IPC, upgrade, and credential complexity. Reconsider it only if
+measurements show startup or connection reuse is a real bottleneck.
 
 ## Context and privacy
 
@@ -143,7 +145,8 @@ Use an allowlist rather than filtering a broad capture:
 - Candidate opt-in fields: visible filenames, file types, Git repository root,
   and current Git branch.
 - Excluded by default: file contents, hidden filenames, environment variable
-  values, Git diffs, history, clipboard, and process command lines.
+  values, Git diffs, shell command history, saved fzai history, clipboard, and
+  process command lines.
 
 The preview should make it possible to inspect exactly what context will be
 sent. Context collection needs byte and item limits so large directories do not

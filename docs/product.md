@@ -39,8 +39,8 @@ and working directory.
   its integration is straightforward but still expands the test matrix.
 - Generate commands, not autonomous multi-step agents. A generated pipeline or
   script is reviewable as one artifact; hidden iterative execution is not.
-- Do not read file contents, command history, Git diffs, or environment values
-  by default.
+- Do not read file contents, shell command history, Git diffs, or environment
+  values by default. Keep fzai's own request/response history local and bounded.
 - Do not enable telemetry by default. Local latency and error diagnostics can
   be exposed with an opt-in debug mode.
 
@@ -57,10 +57,10 @@ The result view uses one compact vertical layout:
 
   Finds files changed today without modifying them.
 
-  valid syntax  |  low risk
-  Note  searches from the current directory
+  Syntax valid  |  Risk low
+  Assumes  searches from the current directory
   ------------------------------------------------------------
-  Esc cancel   Enter use command   Tab refine request
+  Enter insert   Ctrl+Y run   Tab edit   Up/Down options   Esc close
 ```
 
 - The selected command is visually obvious without a large highlighted block.
@@ -80,21 +80,24 @@ The result view uses one compact vertical layout:
 1. **Prompt**: the user enters or edits the request.
 2. **Generating**: input stays editable; the request can be cancelled.
 3. **Results**: the selected command appears with its explanation and safety notes.
-4. **Confirm risk**: destructive or privilege-changing commands require a
+4. **History**: previous successful requests and generated results remain
+   browseable across picker invocations and can be deleted with confirmation.
+5. **Confirm risk**: destructive or privilege-changing commands require a
    second explicit confirmation.
-5. **Return**: fzai restores the terminal and tells the shell widget to cancel,
+6. **Return**: fzai restores the terminal and tells the shell widget to cancel,
    insert, or execute.
-6. **Error**: a useful retryable message is shown without damaging the prompt.
+7. **Error**: a useful retryable message is shown without damaging the prompt.
 
 ### Proposed keys
 
 | Key | Result |
 | --- | --- |
-| `Up` / `Down` | Select an alternative |
+| `Up` / `Down` | Browse history from the prompt; browse alternatives in current results |
 | `Enter` | Place the selected command on the shell prompt |
-| `Tab` | Refine the request |
-| `Ctrl+Y` | Execute immediately; confirm if high risk |
-| `Esc` / `Ctrl+C` | Cancel and restore the original prompt |
+| `Tab` | Edit the request |
+| `Ctrl+D` | Delete the selected history record after confirmation |
+| `Ctrl+Y` | Run immediately; confirm if high risk |
+| `Esc` / `Ctrl+C` | Close and restore the original prompt |
 
 The summon key must be configurable. The installer should detect a conflicting
 binding rather than overwrite it silently.

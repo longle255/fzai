@@ -21,7 +21,7 @@ to `supported` without a completed record.
   content or entering the alternate screen.
 - Cancel with Escape and `Ctrl+C`; original text and cursor position survive.
 - Insert with `Enter`; Unicode and multiline candidates remain exact.
-- Refine the request with `Tab`, then generate a new result.
+- Edit the request with `Tab`, then generate a new result.
 - Execute a low-risk command with `Ctrl+Y`. For zsh, verify native history, alias/function,
   `cd`, signal, and interactive-command behavior. For Bash, verify insertion and
   the documented separate Enter behavior.

@@ -11,7 +11,7 @@ expect "FZTEST> "
 # Inline startup must render without waiting for a cursor-position response.
 send "\030\007"
 expect {
-  "Type a request, then press Enter" {}
+  "Describe the command you need" {}
   timeout { exit 1 }
 }
 

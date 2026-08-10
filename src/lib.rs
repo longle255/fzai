@@ -4,6 +4,7 @@ pub mod context;
 pub mod contract;
 pub mod diagnostics;
 pub mod generation;
+pub mod history;
 pub mod input;
 pub mod pipeline;
 pub mod provider;

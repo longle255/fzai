@@ -17,6 +17,7 @@ pub enum Command {
     Next,
     Refine,
     Preview,
+    DeleteHistory,
 }
 
 impl FromStr for Command {
@@ -32,6 +33,7 @@ impl FromStr for Command {
             "next" => Ok(Self::Next),
             "refine" | "refine_prompt" => Ok(Self::Refine),
             "preview" | "toggle_preview" => Ok(Self::Preview),
+            "delete_history" => Ok(Self::DeleteHistory),
             _ => bail!("unknown key command {value:?}"),
         }
     }
@@ -87,6 +89,7 @@ impl Default for KeyBindings {
                 ("ctrl+y".parse().unwrap(), Command::ConfirmExecute),
                 ("up".parse().unwrap(), Command::Previous),
                 ("down".parse().unwrap(), Command::Next),
+                ("ctrl+d".parse().unwrap(), Command::DeleteHistory),
             ]),
         }
     }
@@ -98,11 +101,67 @@ impl KeyBindings {
         for (command, chord) in overrides {
             bindings.set(chord, command.parse()?)?;
         }
+        bindings.validate_required_actions()?;
         Ok(bindings)
     }
 
     pub fn set(&mut self, chord: &str, command: Command) -> Result<()> {
         self.bindings.insert(chord.parse()?, command);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn hint(&self, command: Command) -> Option<String> {
+        let preferred = match command {
+            Command::Cancel => &["esc", "ctrl+c"][..],
+            Command::InsertResult => &["enter"][..],
+            Command::Execute | Command::Preview => &[][..],
+            Command::ConfirmExecute => &["ctrl+y"][..],
+            Command::Previous => &["up"][..],
+            Command::Next => &["down"][..],
+            Command::Refine => &["tab"][..],
+            Command::DeleteHistory => &["ctrl+d"][..],
+        };
+        for value in preferred {
+            let chord = value.parse().expect("built-in key chord is valid");
+            if self.bindings.get(&chord) == Some(&command) {
+                return Some(chord_label(chord));
+            }
+        }
+        let mut labels = self
+            .bindings
+            .iter()
+            .filter(|(_, mapped)| **mapped == command)
+            .map(|(chord, _)| chord_label(*chord))
+            .collect::<Vec<_>>();
+        labels.sort();
+        labels.into_iter().next()
+    }
+
+    #[must_use]
+    pub fn hint_any(&self, commands: &[Command]) -> Option<String> {
+        commands.iter().find_map(|command| self.hint(*command))
+    }
+
+    fn validate_required_actions(&self) -> Result<()> {
+        let required = [
+            (&[Command::Cancel][..], "close"),
+            (&[Command::InsertResult][..], "insert"),
+            (&[Command::Execute, Command::ConfirmExecute][..], "run"),
+            (&[Command::Refine, Command::Preview][..], "edit"),
+            (&[Command::Previous][..], "previous"),
+            (&[Command::Next][..], "next"),
+            (&[Command::DeleteHistory][..], "delete history"),
+        ];
+        for (commands, action) in required {
+            if !self
+                .bindings
+                .values()
+                .any(|mapped| commands.contains(mapped))
+            {
+                bail!("key configuration leaves the {action} action without a shortcut");
+            }
+        }
         Ok(())
     }
 
@@ -121,32 +180,69 @@ impl KeyBindings {
                 (Command::InsertResult, Phase::Prompt | Phase::Error) => {
                     Some(AppEvent::SubmitPrompt)
                 }
-                (Command::InsertResult, Phase::Results) => Some(AppEvent::RequestInsert),
-                (Command::Execute | Command::ConfirmExecute, Phase::Results) => {
+                (Command::InsertResult, Phase::Results | Phase::History) => {
+                    Some(AppEvent::RequestInsert)
+                }
+                (Command::Execute | Command::ConfirmExecute, Phase::Results | Phase::History) => {
                     Some(AppEvent::RequestExecute)
                 }
                 (Command::Execute | Command::ConfirmExecute, Phase::ConfirmRisk) => {
                     Some(AppEvent::ConfirmExecute)
                 }
-                (Command::Refine | Command::Preview, Phase::Results) => {
+                (Command::Refine | Command::Preview, Phase::Results | Phase::History) => {
                     Some(AppEvent::RefinePrompt)
                 }
-                (Command::Previous, _) => Some(AppEvent::SelectPrevious),
-                (Command::Next, _) => Some(AppEvent::SelectNext),
+                (Command::Previous, Phase::Prompt | Phase::Error | Phase::History) => {
+                    Some(AppEvent::HistoryPrevious)
+                }
+                (Command::Next, Phase::Prompt | Phase::Error | Phase::History) => {
+                    Some(AppEvent::HistoryNext)
+                }
+                (Command::Previous, Phase::Results) => Some(AppEvent::SelectPrevious),
+                (Command::Next, Phase::Results) => Some(AppEvent::SelectNext),
+                (Command::DeleteHistory, Phase::History) => Some(AppEvent::RequestDeleteHistory),
                 _ => None,
             };
         }
         match key.code {
+            KeyCode::Char('y' | 'Y') if phase == Phase::ConfirmDelete => {
+                Some(AppEvent::ConfirmDeleteHistory)
+            }
+            KeyCode::Char('n' | 'N') if phase == Phase::ConfirmDelete => Some(AppEvent::Cancel),
             KeyCode::Char(character)
                 if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
             {
                 Some(AppEvent::Insert(character))
             }
             KeyCode::Backspace => Some(AppEvent::Backspace),
+            KeyCode::Left if phase == Phase::History => Some(AppEvent::SelectPrevious),
+            KeyCode::Right if phase == Phase::History => Some(AppEvent::SelectNext),
             KeyCode::Left => Some(AppEvent::MoveCursorLeft),
             KeyCode::Right => Some(AppEvent::MoveCursorRight),
             _ => None,
         }
+    }
+}
+
+fn chord_label(chord: KeyChord) -> String {
+    let key = match chord.code {
+        KeyCode::Enter => "Enter".into(),
+        KeyCode::Tab => "Tab".into(),
+        KeyCode::Esc => "Esc".into(),
+        KeyCode::Up => "Up".into(),
+        KeyCode::Down => "Down".into(),
+        KeyCode::Left => "Left".into(),
+        KeyCode::Right => "Right".into(),
+        KeyCode::Backspace => "Backspace".into(),
+        KeyCode::Char(character) => character.to_ascii_uppercase().to_string(),
+        _ => return "Key".into(),
+    };
+    if chord.modifiers == KeyModifiers::CONTROL {
+        format!("Ctrl+{key}")
+    } else if chord.modifiers == KeyModifiers::ALT {
+        format!("Alt+{key}")
+    } else {
+        key
     }
 }
 
@@ -221,6 +317,102 @@ mod tests {
                 Phase::ConfirmRisk
             ),
             Some(AppEvent::ConfirmExecute)
+        );
+    }
+
+    #[test]
+    fn arrows_browse_history_outside_current_results() {
+        let bindings = KeyBindings::default();
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+
+        assert_eq!(
+            bindings.event(up, Phase::Prompt),
+            Some(AppEvent::HistoryPrevious)
+        );
+        assert_eq!(
+            bindings.event(up, Phase::History),
+            Some(AppEvent::HistoryPrevious)
+        );
+        assert_eq!(
+            bindings.event(down, Phase::History),
+            Some(AppEvent::HistoryNext)
+        );
+        assert_eq!(
+            bindings.event(up, Phase::Results),
+            Some(AppEvent::SelectPrevious)
+        );
+    }
+
+    #[test]
+    fn history_delete_has_separate_request_and_confirmation_keys() {
+        let bindings = KeyBindings::default();
+
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+                Phase::History
+            ),
+            Some(AppEvent::RequestDeleteHistory)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+                Phase::ConfirmDelete
+            ),
+            Some(AppEvent::ConfirmDeleteHistory)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+                Phase::ConfirmDelete
+            ),
+            Some(AppEvent::Cancel)
+        );
+    }
+
+    #[test]
+    fn delete_confirmation_accepts_uppercase_choices() {
+        let bindings = KeyBindings::default();
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+                Phase::ConfirmDelete
+            ),
+            Some(AppEvent::ConfirmDeleteHistory)
+        );
+        assert_eq!(
+            bindings.event(
+                KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT),
+                Phase::ConfirmDelete
+            ),
+            Some(AppEvent::Cancel)
+        );
+    }
+
+    #[test]
+    fn hints_follow_reassigned_shortcuts() {
+        let mut bindings = KeyBindings::default();
+        bindings.set("enter", Command::Cancel).unwrap();
+        bindings.set("alt+i", Command::InsertResult).unwrap();
+
+        assert_eq!(bindings.hint(Command::Cancel).as_deref(), Some("Esc"));
+        assert_eq!(
+            bindings.hint(Command::InsertResult).as_deref(),
+            Some("Alt+I")
+        );
+    }
+
+    #[test]
+    fn conflicting_overrides_cannot_remove_a_required_action() {
+        let result =
+            KeyBindings::with_overrides(&BTreeMap::from([("cancel".into(), "enter".into())]));
+
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("insert action without a shortcut")
         );
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-version=${FZAI_VERSION:-v0.1.2}
+version=${FZAI_VERSION:-v0.2.0}
 prefix=${FZAI_PREFIX:-"$HOME/.local"}
 bin_dir="$prefix/bin"
 share_dir="$prefix/share/fzai"

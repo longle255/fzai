@@ -60,3 +60,18 @@ fn invalid_openai_base_url_is_rejected_at_startup() {
             "OPENAI_BASE_URL must be an absolute HTTP(S) URL",
         ));
 }
+
+#[test]
+fn help_explains_global_options() {
+    Command::cargo_bin("fzai")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Load configuration from this TOML file",
+        ))
+        .stdout(predicate::str::contains(
+            "Generate commands for this shell instead of auto-detecting it",
+        ));
+}

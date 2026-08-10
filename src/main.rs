@@ -14,18 +14,24 @@ use fzai::context::{CollectedContext, ContextOptions, current_path};
 use fzai::contract::{PROTOCOL_VERSION, ShellAction};
 use fzai::diagnostics;
 use fzai::generation::{GenerationRequest, GenerationResult, TargetShell};
+use fzai::history::HistoryStore;
 use fzai::input::KeyBindings;
 use fzai::pipeline::prepare_candidates;
-use fzai::provider::{CancellationToken, FixtureProvider, OpenAiProvider, Provider, ProviderError};
+use fzai::provider::{
+    CancellationToken, FixtureProvider, OpenAiProvider, Provider, ProviderError, ProviderEvent,
+};
 use fzai::{app, terminal};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Load configuration from this TOML file.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Show local diagnostic details. Secrets remain redacted.
     #[arg(long, global = true)]
     debug: bool,
+    /// Choose the command-generation provider.
     #[arg(
         long,
         global = true,
@@ -34,6 +40,7 @@ struct Cli {
         default_value = "openai"
     )]
     provider: ProviderKind,
+    /// Generate commands for this shell instead of auto-detecting it.
     #[arg(long, global = true)]
     shell: Option<TargetShellArg>,
     #[arg(long = "shell-widget", global = true, hide = true)]
@@ -67,6 +74,7 @@ impl From<TargetShellArg> for TargetShell {
 enum Command {
     /// Print the shell integration setup command.
     Init {
+        /// Print setup instructions for this shell instead of auto-detecting it.
         #[arg(long, value_enum)]
         shell: Option<TargetShellArg>,
     },
@@ -82,10 +90,13 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct FixtureArgs {
+    /// Return this shell action.
     #[arg(long, value_enum, default_value = "insert")]
     action: FixtureAction,
+    /// Return this command to the shell integration.
     #[arg(long, default_value = "printf 'fzai fixture\\n'")]
     command: String,
+    /// Render this message on the terminal.
     #[arg(long, default_value = "fzai fixture: rendering through /dev/tty")]
     message: String,
 }
@@ -144,11 +155,11 @@ fn run_init(shell: Option<TargetShellArg>) -> Result<ExitCode> {
         TargetShell::Zsh => "zsh",
     };
     let integration = format!("$HOME/.local/share/fzai/fzai.{shell_name}");
-    println!("Detected shell: {shell_name}");
+    println!("Shell: {shell_name}");
     println!("Add this line to your {shell_name} startup file:");
     println!("source {integration}");
     println!();
-    println!("Then restart the shell or run: source {integration}");
+    println!("Reload the shell, or run: source {integration}");
     println!("Run `fzai doctor` to verify the integration.");
     Ok(ExitCode::SUCCESS)
 }
@@ -168,9 +179,81 @@ fn run_context_preview(config: &Config) -> Result<ExitCode> {
 
 type ProviderResult = Result<GenerationResult, ProviderError>;
 
+enum WorkerEvent {
+    Provider(ProviderEvent),
+    Finished(ProviderResult),
+}
+
 struct ActiveRequest {
-    receiver: Receiver<ProviderResult>,
+    receiver: Receiver<WorkerEvent>,
     cancellation: CancellationToken,
+}
+
+fn start_provider_request(
+    provider: &Arc<dyn Provider>,
+    request: GenerationRequest,
+) -> ActiveRequest {
+    let cancellation = CancellationToken::default();
+    let worker_cancellation = cancellation.clone();
+    let provider = Arc::clone(provider);
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let event_sender = sender.clone();
+        let result = provider.generate(&request, &worker_cancellation, &move |event| {
+            let _ = event_sender.send(WorkerEvent::Provider(event));
+        });
+        let _ = sender.send(WorkerEvent::Finished(result));
+    });
+    ActiveRequest {
+        receiver,
+        cancellation,
+    }
+}
+
+fn poll_provider_request(
+    active: &mut Option<ActiveRequest>,
+    app: &mut app::App,
+    shell: TargetShell,
+) -> Option<app::AppEvent> {
+    let mut streamed_delta = String::new();
+    let mut response = None;
+    let mut disconnected = false;
+    if let Some(request) = active.as_ref() {
+        loop {
+            match request.receiver.try_recv() {
+                Ok(WorkerEvent::Provider(ProviderEvent::OutputTextDelta(delta))) => {
+                    streamed_delta.push_str(&delta);
+                }
+                Ok(WorkerEvent::Provider(_)) => {}
+                Ok(WorkerEvent::Finished(result)) => {
+                    response = Some(result);
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(result) = response {
+        if !streamed_delta.is_empty() {
+            app.update(app::AppEvent::GenerationDelta(streamed_delta));
+        }
+        *active = None;
+        return Some(match result {
+            Ok(result) => app::AppEvent::GenerationFinished(prepare_candidates(result, shell)),
+            Err(error) => app::AppEvent::GenerationFailed(error.to_string()),
+        });
+    }
+    if disconnected {
+        *active = None;
+        return Some(app::AppEvent::GenerationFailed(
+            "provider worker stopped before returning a result".into(),
+        ));
+    }
+    (!streamed_delta.is_empty()).then_some(app::AppEvent::GenerationDelta(streamed_delta))
 }
 
 fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result<ExitCode> {
@@ -201,10 +284,9 @@ fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result
             ..ContextOptions::default()
         },
     )?;
-    let mut app = app::App {
-        request_timeout: config.timeout,
-        ..app::App::default()
-    };
+    let history_store = HistoryStore::new(HistoryStore::default_path());
+    let (mut app, history_available) = app_with_history(&history_store);
+    app.request_timeout = config.timeout;
     let mut active: Option<ActiveRequest> = None;
     let bindings = KeyBindings::with_overrides(&config.keys)?;
     let action = terminal::run(&mut app, &bindings, |app| {
@@ -234,32 +316,35 @@ fn run_picker(config: &Config, kind: ProviderKind, shell: TargetShell) -> Result
             if let Err(error) = request.validate() {
                 return Some(app::AppEvent::GenerationFailed(error.to_string()));
             }
-            let cancellation = CancellationToken::default();
-            let worker_cancellation = cancellation.clone();
-            let provider = Arc::clone(&provider);
-            let (sender, receiver) = mpsc::sync_channel(1);
-            thread::spawn(move || {
-                let result = provider.generate(&request, &worker_cancellation, &|_| {});
-                let _ = sender.send(result);
-            });
-            active = Some(ActiveRequest {
-                receiver,
-                cancellation,
-            });
+            active = Some(start_provider_request(&provider, request));
         }
 
-        let response = active
-            .as_ref()
-            .and_then(|request| request.receiver.try_recv().ok());
-        response.map(|result| {
-            active = None;
-            match result {
-                Ok(result) => app::AppEvent::GenerationFinished(prepare_candidates(result, shell)),
-                Err(error) => app::AppEvent::GenerationFailed(error.to_string()),
-            }
-        })
-    })?;
+        poll_provider_request(&mut active, app, shell)
+    });
+    if history_available
+        && app.history_dirty()
+        && let Err(error) = history_store.save(app.history_records())
+    {
+        eprintln!(
+            "fzai: warning: could not save history at {}: {error:#}",
+            history_store.path().display()
+        );
+    }
+    let action = action?;
     action.finish().map_err(Into::into)
+}
+
+fn app_with_history(store: &HistoryStore) -> (app::App, bool) {
+    match store.load() {
+        Ok(records) => (app::App::with_history(records), true),
+        Err(error) => {
+            eprintln!(
+                "fzai: warning: could not load history at {}: {error:#}",
+                store.path().display()
+            );
+            (app::App::default(), false)
+        }
+    }
 }
 
 fn detect_shell() -> Result<TargetShell> {
@@ -316,7 +401,7 @@ fn run_doctor(config: &Config) -> ExitCode {
         if config.api_key.is_some() {
             "available"
         } else {
-            "missing"
+            "missing (set OPENAI_API_KEY)"
         }
     );
     println!(
@@ -340,7 +425,7 @@ fn integration_status() -> &'static str {
     if std::env::var_os("FZAI_SHELL_INTEGRATION").is_some() {
         "loaded"
     } else {
-        "not detected (source the shell integration)"
+        "not loaded (run `fzai init` for setup instructions)"
     }
 }
 

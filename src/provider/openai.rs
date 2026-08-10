@@ -1,16 +1,19 @@
+use std::io::{self, BufRead, BufReader};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use reqwest::{StatusCode, Url};
+#[cfg(test)]
 use serde::Deserialize;
 use serde_json::json;
 use tracing::debug;
 
-use super::{CancellationToken, EventSink, LatencyEvent, Provider, ProviderError};
+use super::{CancellationToken, EventSink, Provider, ProviderError, ProviderEvent};
 use crate::diagnostics::redact;
 use crate::generation::{GenerationRequest, GenerationResult, response_json_schema};
 
 const DEFAULT_ENDPOINT: &str = "https://api.openai.com/v1/responses";
+const MAX_STREAM_BYTES: usize = 256 * 1024;
 
 pub struct OpenAiProvider {
     client: Client,
@@ -44,6 +47,7 @@ impl OpenAiProvider {
         json!({
             "model": self.model,
             "store": false,
+            "stream": true,
             "instructions": system_instructions(request),
             "input": serde_json::to_string(request).expect("validated request serializes"),
             "text": {
@@ -102,7 +106,7 @@ impl Provider for OpenAiProvider {
             model = %self.model,
             "starting OpenAI provider request"
         );
-        events.emit(LatencyEvent::Started);
+        events.emit(ProviderEvent::Started);
         let response = self
             .client
             .post(&self.endpoint)
@@ -114,7 +118,7 @@ impl Provider for OpenAiProvider {
                 debug!(error = %mapped, "OpenAI provider request failed before response");
                 mapped
             })?;
-        events.emit(LatencyEvent::HeadersReceived(started.elapsed()));
+        events.emit(ProviderEvent::HeadersReceived(started.elapsed()));
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -124,30 +128,140 @@ impl Provider for OpenAiProvider {
             elapsed_ms = started.elapsed().as_millis(),
             "received OpenAI provider response"
         );
-        let body = response
-            .text()
-            .map_err(|error| ProviderError::Offline(error.to_string()))?;
         if !status.is_success() {
+            let body = response
+                .text()
+                .map_err(|error| ProviderError::Offline(redact(&error.to_string())))?;
             let mapped = map_status(status, &body);
             debug!(error = %mapped, "OpenAI provider returned an error");
             return Err(mapped);
         }
-        let envelope: ResponseEnvelope = serde_json::from_str(&body)
-            .map_err(|error| ProviderError::Malformed(error.to_string()))?;
-        let output = envelope.output_text().ok_or_else(|| {
-            ProviderError::Malformed("response contained no output_text content".into())
-        })?;
-        let result: GenerationResult = serde_json::from_str(output)
+        let output = read_output_stream(response, cancellation, events)?;
+        let result: GenerationResult = serde_json::from_str(&output)
             .map_err(|error| ProviderError::Malformed(error.to_string()))?;
         result
             .validate()
             .map_err(|error| ProviderError::Malformed(error.to_string()))?;
-        events.emit(LatencyEvent::Completed(started.elapsed()));
+        events.emit(ProviderEvent::Completed(started.elapsed()));
         debug!(
             elapsed_ms = started.elapsed().as_millis(),
             "completed OpenAI provider request"
         );
         Ok(result)
+    }
+}
+
+fn read_output_stream(
+    response: reqwest::blocking::Response,
+    cancellation: &CancellationToken,
+    events: &dyn EventSink,
+) -> Result<String, ProviderError> {
+    let mut reader = BufReader::new(response);
+    let mut line = String::new();
+    let mut data = String::new();
+    let mut output = String::new();
+    let mut completed = false;
+
+    loop {
+        if cancellation.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        line.clear();
+        let bytes = reader
+            .read_line(&mut line)
+            .map_err(|error| map_stream_read_error(&error))?;
+        if bytes == 0 {
+            break;
+        }
+        if line.len() > MAX_STREAM_BYTES {
+            return Err(ProviderError::Malformed(
+                "stream event exceeded size limit".into(),
+            ));
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            process_stream_event(&data, &mut output, &mut completed, events)?;
+            data.clear();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
+            if data.len() > MAX_STREAM_BYTES {
+                return Err(ProviderError::Malformed(
+                    "stream event exceeded size limit".into(),
+                ));
+            }
+        }
+    }
+    process_stream_event(&data, &mut output, &mut completed, events)?;
+
+    if !completed {
+        return Err(ProviderError::Malformed(
+            "stream ended before response.completed".into(),
+        ));
+    }
+    if output.is_empty() {
+        return Err(ProviderError::Malformed(
+            "response contained no output_text content".into(),
+        ));
+    }
+    Ok(output)
+}
+
+fn process_stream_event(
+    data: &str,
+    output: &mut String,
+    completed: &mut bool,
+    events: &dyn EventSink,
+) -> Result<(), ProviderError> {
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(());
+    }
+    let event: serde_json::Value = serde_json::from_str(data)
+        .map_err(|error| ProviderError::Malformed(format!("invalid stream event: {error}")))?;
+    match event["type"].as_str() {
+        Some("response.output_text.delta") => {
+            let delta = event["delta"].as_str().ok_or_else(|| {
+                ProviderError::Malformed("output_text delta contained no text".into())
+            })?;
+            if output.len().saturating_add(delta.len()) > MAX_STREAM_BYTES {
+                return Err(ProviderError::Malformed(
+                    "streamed output exceeded size limit".into(),
+                ));
+            }
+            output.push_str(delta);
+            events.emit(ProviderEvent::OutputTextDelta(delta.to_owned()));
+        }
+        Some("response.completed") => *completed = true,
+        Some("response.failed" | "response.incomplete") => {
+            let message = event["response"]["error"]["message"]
+                .as_str()
+                .unwrap_or("response generation did not complete");
+            return Err(ProviderError::Api {
+                status: StatusCode::OK.as_u16(),
+                message: redact(message),
+            });
+        }
+        Some("error") => {
+            let message = event["message"]
+                .as_str()
+                .unwrap_or("provider stream failed");
+            return Err(ProviderError::Api {
+                status: StatusCode::OK.as_u16(),
+                message: redact(message),
+            });
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn map_stream_read_error(error: &io::Error) -> ProviderError {
+    if error.kind() == io::ErrorKind::TimedOut {
+        ProviderError::Timeout
+    } else {
+        ProviderError::Offline(redact(&error.to_string()))
     }
 }
 
@@ -184,11 +298,13 @@ fn extract_error_message(body: &str) -> String {
         .unwrap_or_else(|| body.chars().take(512).collect())
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct ResponseEnvelope {
     output: Vec<ResponseItem>,
 }
 
+#[cfg(test)]
 impl ResponseEnvelope {
     fn output_text(&self) -> Option<&str> {
         self.output
@@ -199,12 +315,14 @@ impl ResponseEnvelope {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct ResponseItem {
     #[serde(default)]
     content: Vec<ResponseContent>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct ResponseContent {
     #[serde(rename = "type")]
@@ -243,6 +361,7 @@ mod tests {
         let body = provider.request_body(&request());
         assert_eq!(provider.endpoint, DEFAULT_ENDPOINT);
         assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
         assert_eq!(body["text"]["format"]["type"], "json_schema");
         assert_eq!(body["text"]["format"]["strict"], true);
     }
@@ -290,11 +409,13 @@ mod tests {
 
     #[test]
     fn provider_contract_accepts_sanitized_fixture() {
-        let endpoint = serve_once(
-            200,
-            include_str!("../../tests/fixtures/provider/success.json"),
-            Duration::ZERO,
-        );
+        let envelope: ResponseEnvelope =
+            serde_json::from_str(include_str!("../../tests/fixtures/provider/success.json"))
+                .unwrap();
+        let output = envelope.output_text().unwrap();
+        let split = output.find(" -mtime").unwrap();
+        let body = stream_body(&[&output[..split], &output[split..]]);
+        let endpoint = serve_once(200, &body, Duration::ZERO);
         let mut provider = OpenAiProvider::new(
             "test-key".into(),
             "test-model".into(),
@@ -302,11 +423,84 @@ mod tests {
         )
         .unwrap();
         provider.endpoint = endpoint;
+        let events = std::sync::Mutex::new(Vec::new());
         let result = provider
-            .generate(&request(), &CancellationToken::default(), &|_| {})
+            .generate(&request(), &CancellationToken::default(), &|event| {
+                events.lock().unwrap().push(event);
+            })
             .unwrap();
         assert_eq!(result.candidates.len(), 1);
         assert!(result.candidates[0].command.starts_with("find"));
+        assert!(events.lock().unwrap().iter().any(|event| matches!(
+            event,
+            ProviderEvent::OutputTextDelta(delta) if delta.contains("find")
+        )));
+    }
+
+    #[test]
+    fn provider_emits_a_delta_before_the_stream_completes() {
+        let envelope: ResponseEnvelope =
+            serde_json::from_str(include_str!("../../tests/fixtures/provider/success.json"))
+                .unwrap();
+        let output = envelope.output_text().unwrap();
+        let split = output.find(" -mtime").unwrap();
+        let first = stream_body_event(&output[..split], 0);
+        let rest = format!(
+            "{}data: {{\"type\":\"response.completed\"}}\n\n",
+            stream_body_event(&output[split..], 1)
+        );
+        let content_length = first.len() + rest.len();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 16_384];
+            let _ = stream.read(&mut request);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n{first}"
+            )
+            .unwrap();
+            stream.flush().unwrap();
+            release_receiver.recv().unwrap();
+            stream.write_all(rest.as_bytes()).unwrap();
+        });
+
+        let mut provider = OpenAiProvider::new(
+            "test-key".into(),
+            "test-model".into(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        provider.endpoint = format!("http://{address}/v1/responses");
+        let (event_sender, event_receiver) = std::sync::mpsc::channel();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result =
+                provider.generate(&request(), &CancellationToken::default(), &move |event| {
+                    event_sender.send(event).unwrap();
+                });
+            result_sender.send(result).unwrap();
+        });
+
+        let delta = loop {
+            let event = event_receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+            if let ProviderEvent::OutputTextDelta(delta) = event {
+                break delta;
+            }
+        };
+        assert!(delta.contains("find"));
+        assert!(result_receiver.try_recv().is_err());
+
+        release_sender.send(()).unwrap();
+        assert!(
+            result_receiver
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap()
+                .is_ok()
+        );
+        worker.join().unwrap();
     }
 
     #[test]
@@ -402,11 +596,29 @@ mod tests {
                 _ => "Error",
             };
             let response = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(response.as_bytes());
         });
         format!("http://{address}/v1/responses")
+    }
+
+    fn stream_body(deltas: &[&str]) -> String {
+        let mut body = String::new();
+        for (sequence, delta) in deltas.iter().enumerate() {
+            body.push_str(&stream_body_event(delta, sequence));
+        }
+        body.push_str("data: {\"type\":\"response.completed\"}\n\n");
+        body
+    }
+
+    fn stream_body_event(delta: &str, sequence: usize) -> String {
+        let event = json!({
+            "type": "response.output_text.delta",
+            "delta": delta,
+            "sequence_number": sequence,
+        });
+        format!("data: {event}\n\n")
     }
 }

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-08-10
+
+- Save the newest 100 successful requests and generated candidates in a
+  user-only local history file, with picker navigation and confirmed deletion.
+- Stream Responses API output into display-only command drafts while preserving
+  complete schema, shell-syntax, and risk validation before commands are usable.
+- Redesign picker controls and adaptive help so commands can be inserted with
+  `Enter`, run with `Ctrl+Y`, edited with `Tab`, and reviewed in compact layouts.
+
 ## 0.1.2 - 2026-08-09
 
 - Animate command generation with a stable-width terminal indicator and

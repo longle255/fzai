@@ -7,7 +7,7 @@ Request  find files modified today
 Finds regular files changed in the last 24
 hours.
 
-valid syntax  |  low risk
-Note  GNU or BSD find is available
+Syntax valid  |  Risk low
+Assumes  GNU or BSD find is available
 ────────────────────────────────────────────────
-Esc cancel  Enter use  Tab refine
+Enter insert   Ctrl+Y run   Tab edit   Esc close

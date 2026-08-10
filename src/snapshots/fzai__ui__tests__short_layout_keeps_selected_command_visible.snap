@@ -6,4 +6,4 @@ Request  find files modified today
 > find . -type f -mtime -1 -print
 
 ────────────────────────────────────────────────
-Esc cancel  Enter use  Tab refine
+Enter insert   Ctrl+Y run   Tab edit   Esc close

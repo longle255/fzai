@@ -33,21 +33,24 @@ impl CancellationToken {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LatencyEvent {
+pub enum ProviderEvent {
     Started,
     HeadersReceived(Duration),
+    OutputTextDelta(String),
     Completed(Duration),
 }
 
+pub type LatencyEvent = ProviderEvent;
+
 pub trait EventSink: Send + Sync {
-    fn emit(&self, event: LatencyEvent);
+    fn emit(&self, event: ProviderEvent);
 }
 
 impl<F> EventSink for F
 where
-    F: Fn(LatencyEvent) + Send + Sync,
+    F: Fn(ProviderEvent) + Send + Sync,
 {
-    fn emit(&self, event: LatencyEvent) {
+    fn emit(&self, event: ProviderEvent) {
         self(event);
     }
 }
@@ -92,7 +95,7 @@ impl Provider for FixtureProvider {
         events: &dyn EventSink,
     ) -> Result<GenerationResult, ProviderError> {
         let started = std::time::Instant::now();
-        events.emit(LatencyEvent::Started);
+        events.emit(ProviderEvent::Started);
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -113,7 +116,7 @@ impl Provider for FixtureProvider {
                 },
             ],
         };
-        events.emit(LatencyEvent::Completed(started.elapsed()));
+        events.emit(ProviderEvent::Completed(started.elapsed()));
         Ok(result)
     }
 }

@@ -259,7 +259,7 @@ where
             guard
                 .terminal()
                 .draw(|frame| {
-                    ui::render(frame, app);
+                    ui::render_with_bindings(frame, app, bindings);
                     if matches!(
                         app.phase,
                         crate::app::Phase::Prompt
